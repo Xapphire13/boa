@@ -87,7 +87,20 @@ where
 {
     type Output = Expression;
 
-    fn parse(self, cursor: &mut Cursor<R>, interner: &mut Interner) -> ParseResult<Expression> {
+    fn parse(self, cursor: &mut Cursor<R>, interner: &mut Interner) -> ParseResult<Self::Output> {
+        let outer_height = cursor.enter_nested(interner)?;
+        let result = self.parse_unguarded(cursor, interner);
+        cursor.leave_nested(outer_height);
+        result
+    }
+}
+
+impl AssignmentExpression {
+    fn parse_unguarded<R: ReadChar>(
+        self,
+        cursor: &mut Cursor<R>,
+        interner: &mut Interner,
+    ) -> ParseResult<Expression> {
         cursor.set_goal(InputElement::RegExp);
 
         match cursor.peek(0, interner).or_abrupt()?.kind() {

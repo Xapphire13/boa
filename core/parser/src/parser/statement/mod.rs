@@ -116,6 +116,19 @@ where
     type Output = ast::Statement;
 
     fn parse(self, cursor: &mut Cursor<R>, interner: &mut Interner) -> ParseResult<Self::Output> {
+        let outer_height = cursor.enter_nested(interner)?;
+        let result = self.parse_unguarded(cursor, interner);
+        cursor.leave_nested(outer_height);
+        result
+    }
+}
+
+impl Statement {
+    fn parse_unguarded<R: ReadChar>(
+        self,
+        cursor: &mut Cursor<R>,
+        interner: &mut Interner,
+    ) -> ParseResult<ast::Statement> {
         // TODO: add BreakableStatement and divide Whiles, fors and so on to another place.
         let tok = cursor.peek(0, interner).or_abrupt()?;
 
@@ -421,6 +434,19 @@ where
     type Output = ast::StatementListItem;
 
     fn parse(self, cursor: &mut Cursor<R>, interner: &mut Interner) -> ParseResult<Self::Output> {
+        let outer_height = cursor.enter_nested(interner)?;
+        let result = self.parse_unguarded(cursor, interner);
+        cursor.leave_nested(outer_height);
+        result
+    }
+}
+
+impl StatementListItem {
+    fn parse_unguarded<R: ReadChar>(
+        self,
+        cursor: &mut Cursor<R>,
+        interner: &mut Interner,
+    ) -> ParseResult<ast::StatementListItem> {
         let tok = cursor.peek(0, interner).or_abrupt()?;
 
         match tok.kind().clone() {
@@ -514,6 +540,19 @@ where
     type Output = ObjectPattern;
 
     fn parse(self, cursor: &mut Cursor<R>, interner: &mut Interner) -> ParseResult<Self::Output> {
+        let outer_height = cursor.enter_nested(interner)?;
+        let result = self.parse_unguarded(cursor, interner);
+        cursor.leave_nested(outer_height);
+        result
+    }
+}
+
+impl ObjectBindingPattern {
+    fn parse_unguarded<R: ReadChar>(
+        self,
+        cursor: &mut Cursor<R>,
+        interner: &mut Interner,
+    ) -> ParseResult<ObjectPattern> {
         let start = cursor
             .expect(
                 TokenKind::Punctuator(Punctuator::OpenBlock),
@@ -762,6 +801,19 @@ where
     type Output = ArrayPattern;
 
     fn parse(self, cursor: &mut Cursor<R>, interner: &mut Interner) -> ParseResult<Self::Output> {
+        let outer_height = cursor.enter_nested(interner)?;
+        let result = self.parse_unguarded(cursor, interner);
+        cursor.leave_nested(outer_height);
+        result
+    }
+}
+
+impl ArrayBindingPattern {
+    fn parse_unguarded<R: ReadChar>(
+        self,
+        cursor: &mut Cursor<R>,
+        interner: &mut Interner,
+    ) -> ParseResult<ArrayPattern> {
         let start = cursor
             .expect(
                 TokenKind::Punctuator(Punctuator::OpenBracket),

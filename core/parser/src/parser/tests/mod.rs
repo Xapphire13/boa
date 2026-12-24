@@ -830,3 +830,57 @@ fn invalid_arrow_function() {
     check_invalid_script(r#"(!()=>"#);
     check_invalid_script(r#"!()=>{}"#);
 }
+
+/// Sources that nest too deeply fail to parse rather than overflowing the
+/// native stack.
+#[test]
+fn deep_nesting_is_an_error() {
+    let n = 100_000;
+    let nested = |open: &str, middle: &str, close: &str| {
+        format!("{}{middle}{}", open.repeat(n), close.repeat(n))
+    };
+    let sources = [
+        nested("(", "1", ")"),
+        nested("[", "", "]"),
+        nested("{", "", "}"),
+        nested("!", "1", ""),
+        nested("a=>", "1", ""),
+        nested("a=", "1", ""),
+        nested("1**", "1", ""),
+        nested("a?1:", "1", ""),
+        nested("new ", "a", ""),
+        nested("if(0)", "1", ""),
+        nested("`${", "1", "}`"),
+        nested("function f(){", "", "}"),
+        nested("class A{static a=class{static b=()=>{", "", "}}}"),
+        format!("let {}=1", nested("[", "a", "]")),
+        format!("0{}", "||0".repeat(n)),
+        format!("0{}", "+1".repeat(n)),
+        format!("0{}", ",1".repeat(n)),
+        format!("a{}", ".a".repeat(n)),
+        format!("a{}", "()".repeat(n)),
+    ];
+    // The limits allow for optimized code on a large stack, not a test's.
+    std::thread::Builder::new()
+        .stack_size(256 << 20)
+        .spawn(move || {
+            for source in sources {
+                let result = Parser::new(Source::from_bytes(&source))
+                    .parse_script(&Scope::new_global(), &mut Interner::default());
+                let start: String = source.chars().take(20).collect();
+                let error = result.expect_err(&start);
+                assert!(error.to_string().contains("too deeply"), "{start}: {error}");
+            }
+        })
+        .expect("a thread")
+        .join()
+        .expect("no source overflows the stack");
+}
+
+#[test]
+fn long_lists_are_not_deep() {
+    let source = format!("[{}]; {}", "a.b+1,".repeat(30_000), "f(a);".repeat(30_000));
+    Parser::new(Source::from_bytes(&source))
+        .parse_script(&Scope::new_global(), &mut Interner::default())
+        .expect("its syntax tree is shallow");
+}

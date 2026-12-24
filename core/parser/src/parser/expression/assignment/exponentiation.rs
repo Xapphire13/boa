@@ -58,6 +58,19 @@ where
     type Output = FormalParameterListOrExpression;
 
     fn parse(self, cursor: &mut Cursor<R>, interner: &mut Interner) -> ParseResult<Self::Output> {
+        let outer_height = cursor.enter_nested(interner)?;
+        let result = self.parse_unguarded(cursor, interner);
+        cursor.leave_nested(outer_height);
+        result
+    }
+}
+
+impl ExponentiationExpression {
+    fn parse_unguarded<R: ReadChar>(
+        self,
+        cursor: &mut Cursor<R>,
+        interner: &mut Interner,
+    ) -> ParseResult<FormalParameterListOrExpression> {
         let next = cursor.peek(0, interner).or_abrupt()?;
         match next.kind() {
             TokenKind::Keyword((Keyword::Delete | Keyword::Void | Keyword::TypeOf, _))

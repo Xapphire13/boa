@@ -92,6 +92,7 @@ macro_rules! expression {
                     match *tok.kind() {
                         TokenKind::Punctuator(op) if $( op == $op )||* => {
                             cursor.advance(interner);
+                            cursor.extend_chain(interner)?;
                             lhs = Binary::new(
                                 op.as_binary_op().expect("Could not get binary operation."),
                                 lhs,
@@ -164,6 +165,7 @@ where
                     }
 
                     cursor.advance(interner);
+                    cursor.extend_chain(interner)?;
 
                     lhs = Binary::new(
                         Punctuator::Comma
@@ -253,6 +255,19 @@ where
     type Output = FormalParameterListOrExpression;
 
     fn parse(self, cursor: &mut Cursor<R>, interner: &mut Interner) -> ParseResult<Self::Output> {
+        let outer_height = cursor.enter_nested(interner)?;
+        let result = self.parse_unguarded(cursor, interner);
+        cursor.leave_nested(outer_height);
+        result
+    }
+}
+
+impl ShortCircuitExpression {
+    fn parse_unguarded<R: ReadChar>(
+        self,
+        cursor: &mut Cursor<R>,
+        interner: &mut Interner,
+    ) -> ParseResult<FormalParameterListOrExpression> {
         let current_node =
             BitwiseORExpression::new(self.allow_in, self.allow_yield, self.allow_await)
                 .parse(cursor, interner)?;
@@ -274,6 +289,7 @@ where
                         ));
                     }
                     cursor.advance(interner);
+                    cursor.extend_chain(interner)?;
                     previous = PreviousExpr::Logical;
                     let rhs =
                         BitwiseORExpression::new(self.allow_in, self.allow_yield, self.allow_await)
@@ -293,6 +309,7 @@ where
                         ));
                     }
                     cursor.advance(interner);
+                    cursor.extend_chain(interner)?;
                     previous = PreviousExpr::Logical;
                     let rhs = Self::with_previous(
                         self.allow_in,
@@ -315,6 +332,7 @@ where
                         ));
                     }
                     cursor.advance(interner);
+                    cursor.extend_chain(interner)?;
                     previous = PreviousExpr::Coalesce;
                     let rhs =
                         BitwiseORExpression::new(self.allow_in, self.allow_yield, self.allow_await)

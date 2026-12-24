@@ -62,6 +62,19 @@ where
     type Output = FormalParameterListOrExpression;
 
     fn parse(self, cursor: &mut Cursor<R>, interner: &mut Interner) -> ParseResult<Self::Output> {
+        let outer_height = cursor.enter_nested(interner)?;
+        let result = self.parse_unguarded(cursor, interner);
+        cursor.leave_nested(outer_height);
+        result
+    }
+}
+
+impl UnaryExpression {
+    fn parse_unguarded<R: ReadChar>(
+        self,
+        cursor: &mut Cursor<R>,
+        interner: &mut Interner,
+    ) -> ParseResult<FormalParameterListOrExpression> {
         let tok = cursor.peek(0, interner).or_abrupt()?;
         let token_start = tok.span().start();
         match tok.kind() {

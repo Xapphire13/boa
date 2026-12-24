@@ -61,6 +61,19 @@ where
     type Output = FormalParameterListOrExpression;
 
     fn parse(self, cursor: &mut Cursor<R>, interner: &mut Interner) -> ParseResult<Self::Output> {
+        let outer_height = cursor.enter_nested(interner)?;
+        let result = self.parse_unguarded(cursor, interner);
+        cursor.leave_nested(outer_height);
+        result
+    }
+}
+
+impl MemberExpression {
+    fn parse_unguarded<R: ReadChar>(
+        self,
+        cursor: &mut Cursor<R>,
+        interner: &mut Interner,
+    ) -> ParseResult<FormalParameterListOrExpression> {
         cursor.set_goal(InputElement::RegExp);
 
         let token = cursor.peek(0, interner).or_abrupt()?;
@@ -235,7 +248,15 @@ where
 
         cursor.set_goal(InputElement::TemplateTail);
 
-        while let Some(tok) = cursor.peek(0, interner)? {
+        while let Some(tok) = cursor.peek(0, interner)?.cloned() {
+            if matches!(
+                tok.kind(),
+                TokenKind::Punctuator(Punctuator::Dot | Punctuator::OpenBracket)
+                    | TokenKind::TemplateNoSubstitution { .. }
+                    | TokenKind::TemplateMiddle { .. }
+            ) {
+                cursor.extend_chain(interner)?;
+            }
             match tok.kind() {
                 TokenKind::Punctuator(Punctuator::Dot) => {
                     cursor

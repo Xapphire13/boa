@@ -7,7 +7,7 @@ use crate::{
     parser::{OrAbrupt, ParseResult},
     source::ReadChar,
 };
-use boa_ast::{LinearPosition, PositionGroup, Punctuator, Spanned};
+use boa_ast::{LinearPosition, Position, PositionGroup, Punctuator, Spanned};
 use boa_interner::Interner;
 use buffered_lexer::BufferedLexer;
 
@@ -37,7 +37,25 @@ pub(super) struct Cursor<R> {
 
     /// Tracks the number of tagged templates that are currently being parsed.
     tagged_templates_count: u32,
+
+    /// How many nested constructs are being parsed.
+    nesting: u32,
+
+    /// The height of the tallest syntax tree built so far inside the
+    /// innermost nested construct.
+    height: u32,
 }
+
+/// How deeply expressions, statements and binding patterns can nest.
+///
+/// The parser, the passes over the syntax tree and dropping it are all
+/// recursive, so without a limit a source as short as `((((…` overflows the
+/// native stack, which aborts the process.
+const MAX_NESTING: u32 = 3_000;
+
+/// How tall a syntax tree can get. Chains such as `a + b + c` and `a.b.c`
+/// are parsed in a loop, but nest to the left.
+const MAX_HEIGHT: u32 = 20_000;
 
 impl<R> Cursor<R>
 where
@@ -51,7 +69,52 @@ where
             json_parse: false,
             identifier: 0,
             tagged_templates_count: 0,
+            nesting: 0,
+            height: 0,
         }
+    }
+
+    /// Starts parsing a construct that can contain itself. Returns what to
+    /// pass to [`Self::leave_nested`] once it's parsed.
+    ///
+    /// # Errors
+    ///
+    /// Fails if constructs are nested too deeply. The parser doesn't recover
+    /// from errors, so [`Self::leave_nested`] isn't needed then.
+    pub(super) fn enter_nested(&mut self, interner: &mut Interner) -> ParseResult<u32> {
+        self.nesting += 1;
+        if self.nesting > MAX_NESTING {
+            return Err(self.too_deep(interner));
+        }
+        Ok(std::mem::take(&mut self.height))
+    }
+
+    /// Ends the construct started by [`Self::enter_nested`].
+    pub(super) fn leave_nested(&mut self, outer_height: u32) {
+        self.nesting -= 1;
+        self.height = outer_height.max(self.height + 1);
+    }
+
+    /// Records that the expression parsed so far becomes the left hand side
+    /// of another.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the syntax tree gets too tall.
+    pub(super) fn extend_chain(&mut self, interner: &mut Interner) -> ParseResult<()> {
+        self.height += 1;
+        if self.height > MAX_HEIGHT {
+            return Err(self.too_deep(interner));
+        }
+        Ok(())
+    }
+
+    fn too_deep(&mut self, interner: &mut Interner) -> Error {
+        let position = match self.peek(0, interner) {
+            Ok(Some(token)) => token.span().start(),
+            _ => Position::new(1, 1),
+        };
+        Error::general("source is nested too deeply", position)
     }
 
     /// Sets the goal symbol of the cursor to `Module`.
