@@ -32,6 +32,7 @@ mod tests;
 pub(crate) mod internal_methods;
 
 pub mod builtins;
+mod computed;
 mod datatypes;
 mod jsobject;
 mod operations;
@@ -41,6 +42,7 @@ pub mod shape;
 
 pub(crate) use builtins::*;
 
+pub use computed::ComputedProperties;
 pub use datatypes::JsData;
 pub use jsobject::*;
 
