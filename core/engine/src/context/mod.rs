@@ -595,6 +595,13 @@ impl Context {
         &mut self.vm.runtime_limits
     }
 
+    /// A handle that stops this context from running code, from any thread.
+    #[inline]
+    #[must_use]
+    pub fn interrupt_handle(&self) -> crate::vm::InterruptHandle {
+        self.vm.interrupt.clone()
+    }
+
     /// Returns `true` if this context can be suspended by an `Atomics.wait` call.
     #[inline]
     #[must_use]

@@ -12,6 +12,9 @@ pub struct RuntimeLimits {
 
     /// Max function recursion limit
     recursion: usize,
+
+    /// The lowest address the native stack may grow down to.
+    native_stack_end: usize,
 }
 
 impl Default for RuntimeLimits {
@@ -22,6 +25,7 @@ impl Default for RuntimeLimits {
             recursion: 512,
             backtrace_limit: 50,
             stack_size: 1024 * 10,
+            native_stack_end: 0,
         }
     }
 }
@@ -94,4 +98,32 @@ impl RuntimeLimits {
     pub fn set_recursion_limit(&mut self, value: usize) {
         self.recursion = value;
     }
+
+    /// Limits how much of the native stack can be used from here on, in
+    /// bytes, before an error is thrown.
+    ///
+    /// Some operations recurse natively without calling a function, e.g.
+    /// getting a property through a long chain of proxies, so limiting
+    /// recursion alone doesn't stop scripts from overflowing the native stack,
+    /// which aborts the process. Call this on the thread the context runs on,
+    /// and leave a margin, as the limit is only checked now and then.
+    ///
+    /// There is no limit by default. The stack is assumed to grow down.
+    #[inline]
+    pub fn set_native_stack_limit(&mut self, bytes: usize) {
+        self.native_stack_end = native_stack_address().saturating_sub(bytes);
+    }
+
+    /// Returns `true` if the native stack has grown past the limit.
+    #[inline]
+    pub(crate) fn is_native_stack_exceeded(&self) -> bool {
+        native_stack_address() < self.native_stack_end
+    }
+}
+
+/// An address in the current native stack frame.
+#[inline]
+fn native_stack_address() -> usize {
+    let local = 0u8;
+    std::ptr::from_ref(std::hint::black_box(&local)).addr()
 }

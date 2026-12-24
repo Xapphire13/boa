@@ -314,6 +314,13 @@ pub enum RuntimeLimitError {
     /// Error for reaching the maximum stack size
     #[error("reached the maximum stack size on this execution")]
     StackSize,
+    /// Error for using too much of the thread's native stack.
+    #[error("reached the maximum native stack size on this execution")]
+    NativeStack,
+    /// Error for being stopped through an
+    /// [`InterruptHandle`](crate::vm::InterruptHandle).
+    #[error("execution was interrupted")]
+    Interrupted,
 }
 
 /// Internal panic error.

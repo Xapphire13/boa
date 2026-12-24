@@ -533,3 +533,57 @@ fn recursion_in_setter_throws_uncatchable_error() {
         ),
     ]);
 }
+
+#[test]
+fn interrupting_stops_code_that_cant_catch_it() {
+    for source in [
+        "for (;;) {}",
+        "for (;;) { try { for (;;) {} } catch {} finally { for (;;) {} } }",
+        "(function f() { try { f() } finally { f() } })()",
+        "Array.prototype.indexOf.call({ length: 2 ** 53 - 1 }, 1)",
+    ] {
+        let mut context = Context::default();
+        let handle = context.interrupt_handle();
+        let thread = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            handle.interrupt();
+        });
+        let error = context
+            .eval(Source::from_bytes(source))
+            .expect_err("it never ends by itself");
+        thread.join().expect("the thread interrupts");
+        let is_limit = error.as_engine().is_some();
+        assert!(is_limit, "{source}: {error}");
+
+        // It stays stopped until it's reset.
+        context.interrupt_handle().interrupt();
+        assert!(context.eval(Source::from_bytes("[1].map(x => x)")).is_err());
+        context.interrupt_handle().reset();
+        assert!(context.eval(Source::from_bytes("[1].map(x => x)")).is_ok());
+    }
+}
+
+#[test]
+fn deep_native_recursion_throws_uncatchable_error() {
+    std::thread::Builder::new()
+        .stack_size(64 << 20)
+        .spawn(|| {
+            for source in [
+                "let p = {}; for (let i = 0; i < 1e5; i++) p = new Proxy(p, {}); p.x",
+                "let a = []; for (let i = 0; i < 1e5; i++) a = [a]; String(a)",
+                "let a = []; for (let i = 0; i < 1e5; i++) a = [a]; JSON.stringify(a)",
+            ] {
+                let mut context = Context::default();
+                context
+                    .runtime_limits_mut()
+                    .set_native_stack_limit(32 << 20);
+                let error = context
+                    .eval(Source::from_bytes(source))
+                    .expect_err("it recurses too deeply");
+                assert!(error.as_engine().is_some(), "{source}: {error}");
+            }
+        })
+        .expect("a thread")
+        .join()
+        .expect("no source overflows the stack");
+}

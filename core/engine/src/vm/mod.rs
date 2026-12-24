@@ -34,6 +34,7 @@ pub(crate) use {
     inline_cache::InlineCache,
 };
 
+pub use interrupt::InterruptHandle;
 pub use runtime_limits::RuntimeLimits;
 pub use {
     call_frame::{CallFrame, GeneratorResumeKind},
@@ -47,6 +48,7 @@ mod call_frame;
 mod code_block;
 mod completion_record;
 mod inline_cache;
+mod interrupt;
 mod runtime_limits;
 
 pub(crate) mod opcode;
@@ -82,6 +84,7 @@ pub struct Vm {
     /// This eliminates the conversion between [`crate::JsNativeError`] and [`crate::JsValue`] if not needed.
     pub(crate) pending_exception: Option<JsError>,
     pub(crate) runtime_limits: RuntimeLimits,
+    pub(crate) interrupt: InterruptHandle,
 
     /// This is used to assign a native (rust) function as the active function,
     /// because we don't push a frame for them.
@@ -418,6 +421,7 @@ impl Vm {
             return_value: JsValue::undefined(),
             pending_exception: None,
             runtime_limits: RuntimeLimits::default(),
+            interrupt: InterruptHandle::default(),
             native_active_function: None,
             host_call_depth: 0,
             shadow_stack: ShadowStack::default(),
@@ -1029,6 +1033,19 @@ impl Context {
             return Err(RuntimeLimitError::StackSize.into());
         }
 
+        self.check_host_limits()
+    }
+
+    /// Checks the limits that don't depend on the state of the VM: whether the
+    /// context was interrupted, and how much of the native stack is used.
+    #[inline]
+    pub(crate) fn check_host_limits(&self) -> JsResult<()> {
+        if self.vm.interrupt.is_interrupted() {
+            return Err(RuntimeLimitError::Interrupted.into());
+        }
+        if self.vm.runtime_limits.is_native_stack_exceeded() {
+            return Err(RuntimeLimitError::NativeStack.into());
+        }
         Ok(())
     }
 }
