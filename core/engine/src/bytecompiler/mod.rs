@@ -1461,6 +1461,7 @@ impl<'ctx> ByteCompiler<'ctx> {
     fn access_get(&mut self, access: Access<'_>, dst: &Register) {
         match access {
             Access::Variable { name } => {
+                let position = name.span().start();
                 let name = self.resolve_identifier_expect(name);
                 let binding = self.lexical_scope.get_identifier_reference(name);
                 let index = self.get_binding(&binding);
@@ -1470,7 +1471,10 @@ impl<'ctx> ByteCompiler<'ctx> {
                     self.bytecode.emit_move(dst.variable(), cached_reg.into());
                     return;
                 }
+                // Getting it fails if it isn't defined, so errors should say where.
+                self.push_source_position(position);
                 self.emit_binding_access(BindingAccessOpcode::GetName, &index, dst);
+                self.pop_source_position();
             }
             Access::Property { access } => match access {
                 PropertyAccess::Simple(access) => {

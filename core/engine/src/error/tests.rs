@@ -176,3 +176,20 @@ fn eval_error_has_backtrace() {
         }
     }
 }
+
+/// Reading a binding that doesn't exist says where it was read.
+#[test]
+fn undefined_identifier_has_a_position() {
+    let mut context = Context::default();
+    let entries = get_backtrace_from_rejection(
+        &mut context,
+        indoc! {br#"
+            let x = 1;
+            x + missing
+        "#},
+        "test.js",
+    );
+
+    let last = entries.last().expect("there is a backtrace");
+    assert_bytecode_frame(last, "<main>", Path::new("test.js"), 2, 5);
+}
