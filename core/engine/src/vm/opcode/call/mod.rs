@@ -600,6 +600,16 @@ impl ImportCall {
             }
         };
 
+        if phase == 0 {
+            let loader = context.module_loader();
+            if let Some(promise) =
+                loader.import_dynamically(referrer.clone(), request.clone(), context)
+            {
+                context.vm.set_register(specifier_op.into(), promise.into());
+                return Ok(());
+            }
+        }
+
         // 8. Perform HostLoadImportedModule(referrer, specifierString, empty, promiseCapability).
         let job = NativeAsyncJob::with_realm(
             async move |context| {

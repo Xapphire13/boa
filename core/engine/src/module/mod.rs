@@ -476,6 +476,29 @@ impl Module {
         // 6. Return unused.
     }
 
+    /// The modules this module imports statically, in order, each once.
+    ///
+    /// With [`Module::set_requested_module`], this lets hosts load a whole graph of
+    /// modules by themselves, without [`Module::load`] and its jobs.
+    pub fn requested_modules(&self) -> impl Iterator<Item = &ModuleRequest> {
+        let source = self.kind().as_source_text();
+        source.into_iter().flat_map(SourceTextModule::requests)
+    }
+
+    /// Sets which module `request`, one of [`Module::requested_modules`], is for. It
+    /// stays the first one that's set.
+    ///
+    /// All the requests of a module and of those it leads to must be set before it's
+    /// [linked][Module::link].
+    pub fn set_requested_module(&self, request: ModuleRequest, module: Module) {
+        if let ModuleKind::SourceText(src) = self.kind() {
+            src.loaded_modules()
+                .borrow_mut()
+                .entry(request)
+                .or_insert(module);
+        }
+    }
+
     /// Abstract method [`GetExportedNames([exportStarSet])`][spec].
     ///
     /// Returns a list of all the names exported from this module.

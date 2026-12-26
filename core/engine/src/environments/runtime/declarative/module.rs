@@ -71,14 +71,18 @@ impl ModuleEnvironment {
             BindingType::Indirect(IndirectBinding { module, accessor }) => {
                 let env = module.environment()?;
 
-                match &*accessor.clone().borrow() {
-                    BindingAccessor::Identifier(name) => {
+                let cached = match &*accessor.borrow() {
+                    BindingAccessor::Index(index) => Ok(*index),
+                    BindingAccessor::Identifier(name) => Err(name.clone()),
+                };
+                match cached {
+                    Err(name) => {
                         let index = env
                             .kind()
                             .as_module()
                             .expect("must be module environment")
                             .compile()
-                            .get_binding(name)
+                            .get_binding(&name)
                             .expect("linking must ensure the binding exists");
 
                         let value = env.get(index.binding_index())?;
@@ -87,7 +91,7 @@ impl ModuleEnvironment {
 
                         Some(value)
                     }
-                    BindingAccessor::Index(index) => env.get(*index),
+                    Ok(index) => env.get(index),
                 }
             }
         }

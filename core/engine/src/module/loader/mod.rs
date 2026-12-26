@@ -11,8 +11,10 @@ use boa_parser::Source;
 
 use crate::script::Script;
 use crate::{
-    Context, JsError, JsNativeError, JsResult, JsString, js_error, js_string, object::JsObject,
-    realm::Realm, vm::ActiveRunnable,
+    Context, JsError, JsNativeError, JsResult, JsString, js_error, js_string,
+    object::{JsObject, JsPromise},
+    realm::Realm,
+    vm::ActiveRunnable,
 };
 
 use super::Module;
@@ -175,6 +177,21 @@ pub trait ModuleLoader: Any {
         request: ModuleRequest,
         context: &RefCell<&mut Context>,
     ) -> JsResult<Module>;
+
+    /// Does all of a dynamic import, `import(specifier)`, for a host that loads graphs of
+    /// modules by itself. It returns the promise for the module's namespace.
+    ///
+    /// The default implementation returns `None`, which has the engine do it with
+    /// [`ModuleLoader::load_imported_module`].
+    #[allow(unused_variables, reason = "this should be overridden by implementors")]
+    fn import_dynamically(
+        self: Rc<Self>,
+        referrer: Referrer,
+        request: ModuleRequest,
+        context: &mut Context,
+    ) -> Option<JsPromise> {
+        None
+    }
 
     /// Host hooks [`HostGetImportMetaProperties ( moduleRecord )`][meta] and
     /// [`HostFinalizeImportMeta ( importMeta, moduleRecord )`][final].

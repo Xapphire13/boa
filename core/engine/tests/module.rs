@@ -452,3 +452,191 @@ fn test_dynamic_import_symbol_key() {
         PromiseState::Pending => panic!("Dynamic import is still pending"),
     }
 }
+
+/// Modules by name, linked to each other without a loader's jobs.
+fn graph(sources: &[(&str, &str)], context: &mut Context) -> Vec<Module> {
+    let modules: Vec<Module> = sources
+        .iter()
+        .map(|(name, source)| {
+            let source = Source::from_bytes(source).with_path(name.as_ref());
+            Module::parse(source, None, context).unwrap()
+        })
+        .collect();
+    for module in &modules {
+        let requests: Vec<_> = module.requested_modules().cloned().collect();
+        for request in requests {
+            let name = request.specifier().to_std_string_escaped();
+            let index = sources.iter().position(|(other, _)| *other == name);
+            module.set_requested_module(request, modules[index.unwrap()].clone());
+        }
+    }
+    modules
+}
+
+fn log(context: &mut Context) -> String {
+    let log = context.eval(Source::from_bytes("log.join()")).unwrap();
+    log.to_string(context).unwrap().to_std_string_escaped()
+}
+
+/// Evaluates the first of `sources`, and returns what they log.
+fn run_graph(sources: &[(&str, &str)]) -> (PromiseState, String) {
+    let context = &mut Context::default();
+    context.eval(Source::from_bytes("var log = []")).unwrap();
+    let modules = graph(sources, context);
+    modules[0].link(context).unwrap();
+    let promise = modules[0].evaluate(context).unwrap();
+    context.run_jobs().unwrap();
+    (promise.state(), log(context))
+}
+
+#[test]
+fn hosts_can_load_modules_themselves() {
+    let (state, log) = run_graph(&[
+        (
+            "a",
+            "import { b } from 'b'; import 'c'; export const a = 1; log.push('a' + b())",
+        ),
+        (
+            "b",
+            "import { a } from 'a'; export function b() { return a } log.push('b')",
+        ),
+        ("c", "import 'b'; log.push('c')"),
+    ]);
+    assert!(matches!(state, PromiseState::Fulfilled(_)));
+    assert_eq!(log, "b,c,a1");
+}
+
+#[test]
+fn cycles_wait_for_each_modules_own_dependencies() {
+    let (state, log) = run_graph(&[
+        (
+            "a",
+            "import 'b'; import 'slow'; import 'slower'; log.push('a')",
+        ),
+        ("b", "import 'a'; import 'slow'; log.push('b')"),
+        ("slow", "await 0; log.push('slow')"),
+        ("slower", "await 0; await 0; await 0; log.push('slower')"),
+    ]);
+    assert!(matches!(state, PromiseState::Fulfilled(_)));
+    assert_eq!(log, "slow,b,slower,a");
+}
+
+#[test]
+fn what_waits_for_a_module_hears_of_its_own_error() {
+    let (state, log) = run_graph(&[
+        ("a", "import 'b'; log.push('a')"),
+        ("b", "import 'slow'; log.push('b'); throw 'broken'"),
+        ("slow", "await 0; log.push('slow')"),
+    ]);
+    let PromiseState::Rejected(reason) = state else {
+        panic!("{state:?}");
+    };
+    assert_eq!(reason, js_string!("broken").into());
+    assert_eq!(log, "slow,b");
+}
+
+#[test]
+fn modules_can_be_evaluated_again_while_they_wait() {
+    let context = &mut Context::default();
+    context.eval(Source::from_bytes("var log = []")).unwrap();
+    let modules = graph(
+        &[
+            ("a", "import 'b'; log.push('a')"),
+            ("b", "import 'c'; await 0; log.push('b')"),
+            ("c", "import 'b'; log.push('c')"),
+        ],
+        context,
+    );
+    modules[0].link(context).unwrap();
+    let promises: Vec<_> = modules
+        .iter()
+        .chain(&modules)
+        .map(|module| module.evaluate(context).unwrap())
+        .collect();
+    context.run_jobs().unwrap();
+    for promise in promises {
+        assert!(matches!(promise.state(), PromiseState::Fulfilled(_)));
+    }
+    assert_eq!(log(context), "c,b,a");
+}
+
+#[test]
+fn missing_exports_say_where() {
+    let context = &mut Context::default();
+    let modules = graph(
+        &[("a", "import { x } from 'b'"), ("b", "export const y = 1")],
+        context,
+    );
+    let error = modules[0].link(context).unwrap_err().to_string();
+    assert!(
+        error.contains("could not find export `x` of `b`, imported by `a`"),
+        "{error}"
+    );
+}
+
+#[test]
+fn long_chains_of_imports_do_not_overflow_the_stack() {
+    std::thread::Builder::new()
+        .stack_size(16 << 20)
+        .spawn(|| {
+            let context = &mut Context::default();
+            context.runtime_limits_mut().set_native_stack_limit(4 << 20);
+            let names: Vec<String> = (0..20_000).map(|i| i.to_string()).collect();
+            let sources: Vec<String> = (1..=20_000)
+                .map(|i| {
+                    if i < 20_000 {
+                        format!("import '{i}'")
+                    } else {
+                        String::new()
+                    }
+                })
+                .collect();
+            let sources: Vec<(&str, &str)> = names
+                .iter()
+                .zip(&sources)
+                .map(|(name, source)| (name.as_str(), source.as_str()))
+                .collect();
+            let modules = graph(&sources, context);
+            let error = modules[0].link(context).unwrap_err();
+            assert!(error.as_engine().is_some(), "{error}");
+        })
+        .expect("a thread")
+        .join()
+        .expect("it stops in time");
+}
+
+#[test]
+fn hosts_can_do_dynamic_imports() {
+    struct Loader;
+    impl ModuleLoader for Loader {
+        fn load_imported_module(
+            self: Rc<Self>,
+            _: Referrer,
+            _: boa_engine::module::ModuleRequest,
+            _: &RefCell<&mut Context>,
+        ) -> impl Future<Output = JsResult<Module>> {
+            future::ready(Err(boa_engine::JsNativeError::typ().into()))
+        }
+
+        fn import_dynamically(
+            self: Rc<Self>,
+            referrer: Referrer,
+            request: boa_engine::module::ModuleRequest,
+            context: &mut Context,
+        ) -> Option<boa_engine::object::builtins::JsPromise> {
+            assert_eq!(referrer.path().unwrap(), std::path::Path::new("main"));
+            let specifier = request.specifier().clone();
+            Some(boa_engine::object::builtins::JsPromise::resolve(specifier, context).unwrap())
+        }
+    }
+    let context = &mut Context::builder()
+        .module_loader(Rc::new(Loader))
+        .build()
+        .unwrap();
+    let source = "var got; import('x').then((value) => { got = value })";
+    let source = Source::from_bytes(source).with_path("main".as_ref());
+    context.eval(source).unwrap();
+    context.run_jobs().unwrap();
+    let got = context.eval(Source::from_bytes("got")).unwrap();
+    assert_eq!(got, js_string!("x").into());
+}

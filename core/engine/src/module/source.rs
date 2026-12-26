@@ -84,6 +84,7 @@ enum ModuleStatus {
         cycle_root: Module,
         ancestor_index: usize,
         async_evaluation_order: Option<usize>,
+        pending_async_dependencies: usize,
     },
     EvaluatingAsync {
         environment: Gc<DeclarativeEnvironment>,
@@ -922,6 +923,9 @@ impl SourceTextModule {
         // 8. Append module to stack.
         stack.push(module_self.clone());
 
+        // A long chain of imports recurses as deep.
+        context.check_host_limits()?;
+
         // 9. For each ModuleRequest Record request of module.[[RequestedModules]], do
         for required in &self.code.requested_modules {
             // a. Let requiredModule be GetImportedModule(module, required).
@@ -1036,40 +1040,37 @@ impl SourceTextModule {
         context: &mut Context,
     ) -> JsResult<JsPromise> {
         // 1. Assert: This call to Evaluate is not happening at the same time as another call to Evaluate within the surrounding agent.
-        let (module, promise) = {
-            match &*self.status.borrow() {
-                ModuleStatus::Unlinked { .. }
-                | ModuleStatus::Linking { .. }
-                | ModuleStatus::PreLinked { .. }
-                | ModuleStatus::Evaluating { .. } => {
-                    unreachable!(
-                        "2. Assert: module.[[Status]] is one of linked, evaluating-async, or evaluated."
-                    )
-                }
-                ModuleStatus::Linked { .. } => (module_self.clone(), None),
-                // 3. If module.[[Status]] is either evaluating-async or evaluated, set module to module.[[CycleRoot]].
-                ModuleStatus::EvaluatingAsync {
-                    cycle_root,
-                    top_level_capability,
-                    ..
-                }
-                | ModuleStatus::Evaluated {
-                    cycle_root,
-                    top_level_capability,
-                    ..
-                } => (
-                    cycle_root.clone(),
-                    top_level_capability
-                        .as_ref()
-                        .map(|cap| {
-                            JsPromise::from_object(cap.promise().clone()).js_expect(
-                                "promise created from the %Promise% intrinsic is always native",
-                            )
-                        })
-                        .transpose()?,
-                ),
+        let module = match &*self.status.borrow() {
+            ModuleStatus::Unlinked { .. }
+            | ModuleStatus::Linking { .. }
+            | ModuleStatus::PreLinked { .. }
+            | ModuleStatus::Evaluating { .. } => {
+                unreachable!(
+                    "2. Assert: module.[[Status]] is one of linked, evaluating-async, or evaluated."
+                )
             }
+            ModuleStatus::Linked { .. } => module_self.clone(),
+            // 3. If module.[[Status]] is either evaluating-async or evaluated, set module to module.[[CycleRoot]].
+            ModuleStatus::EvaluatingAsync { cycle_root, .. }
+            | ModuleStatus::Evaluated { cycle_root, .. } => cycle_root.clone(),
         };
+        let promise = module
+            .kind()
+            .as_source_text()
+            .and_then(|src| {
+                Some(
+                    src.status
+                        .borrow()
+                        .top_level_capability()?
+                        .promise()
+                        .clone(),
+                )
+            })
+            .map(|promise| {
+                JsPromise::from_object(promise)
+                    .js_expect("promise created from the %Promise% intrinsic is always native")
+            })
+            .transpose()?;
 
         // 4. If module.[[TopLevelCapability]] is not empty, then
         if let Some(promise) = promise {
@@ -1094,6 +1095,20 @@ impl SourceTextModule {
         let ModuleKind::SourceText(module_src) = module.kind() else {
             unreachable!("module must be a source text module");
         };
+
+        // A module that was only evaluated as a dependency has no capability yet.
+        if let ModuleStatus::EvaluatingAsync {
+            top_level_capability,
+            ..
+        }
+        | ModuleStatus::Evaluated {
+            top_level_capability,
+            ..
+        } = &mut *module_src.status.borrow_mut()
+        {
+            *top_level_capability = Some(capability.clone());
+        }
+
         let result =
             module_src.inner_evaluate(&module, &mut stack, 0, Some(capability.clone()), context);
 
@@ -1242,6 +1257,7 @@ impl SourceTextModule {
                 cycle_root: module_self.clone(),
                 ancestor_index: index,
                 async_evaluation_order: None,
+                pending_async_dependencies: 0,
             },
             _ => unreachable!("already asserted that this state is `Linked`. "),
         });
@@ -1254,6 +1270,9 @@ impl SourceTextModule {
         let mut pending_async_dependencies = 0;
         // 10. Append module to stack.
         stack.push(module_self.clone());
+
+        // A long chain of imports recurses as deep.
+        context.check_host_limits()?;
 
         // 11. 11. For each ModuleRequest Record request of module.[[RequestedModules]], do
         for required in &self.code.requested_modules {
@@ -1349,6 +1368,7 @@ impl SourceTextModule {
             {
                 let ModuleStatus::Evaluating {
                     async_evaluation_order,
+                    pending_async_dependencies: pending,
                     ..
                 } = &mut *self.status.borrow_mut()
                 else {
@@ -1360,11 +1380,14 @@ impl SourceTextModule {
 
                 // b. Set module.[[AsyncEvaluationOrder]] to IncrementModuleAsyncEvaluationCount().
                 *async_evaluation_order = Some(increment_module_async_evaluation_count()?);
+
+                // Every module of a cycle has its own count.
+                *pending = pending_async_dependencies;
             }
 
             //     d. If module.[[PendingAsyncDependencies]] = 0, perform ExecuteAsyncModule(module).
             if pending_async_dependencies == 0 {
-                self.execute_async(module_self, context);
+                self.execute_async(module_self, context)?;
             }
         } else {
             // 13. Else,
@@ -1402,6 +1425,7 @@ impl SourceTextModule {
                             top_level_capability,
                             cycle_root,
                             async_evaluation_order,
+                            pending_async_dependencies,
                             context,
                             ..
                         } => if let Some(async_evaluation_order) = async_evaluation_order {
@@ -1452,7 +1476,7 @@ impl SourceTextModule {
     /// Abstract operation [`ExecuteAsyncModule ( module )`][spec].
     ///
     /// [spec]: https://tc39.es/ecma262/#sec-execute-async-module
-    fn execute_async(&self, module_self: &Module, context: &mut Context) {
+    fn execute_async(&self, module_self: &Module, context: &mut Context) -> JsResult<()> {
         // 1. Assert: module.[[Status]] is either evaluating or evaluating-async.
         debug_assert!(matches!(
             &*self.status.borrow(),
@@ -1517,8 +1541,10 @@ impl SourceTextModule {
 
         // 9. Perform ! module.ExecuteModule(capability).
         // 10. Return unused.
+        //
+        // Async modules cannot directly throw, so this only fails with an error that
+        // stops all scripts, such as the context being interrupted.
         self.execute(module_self, Some(capability), context)
-            .expect("async modules cannot directly throw");
     }
 
     /// Abstract operation [`GatherAvailableAncestors ( module, execList )`][spec].
@@ -1527,7 +1553,8 @@ impl SourceTextModule {
     #[allow(clippy::mutable_key_type)]
     fn gather_available_ancestors(&self, exec_list: &mut FxHashSet<Module>) {
         // 1. For each Cyclic Module Record m of module.[[AsyncParentModules]], do
-        let parents = std::mem::take(&mut *self.async_parent_modules.borrow_mut());
+        // They stay in the list, as they still have to hear of an error in this module.
+        let parents = self.async_parent_modules.borrow().clone();
         for m in parents {
             let ModuleKind::SourceText(m_src) = m.kind() else {
                 continue;
@@ -1585,6 +1612,18 @@ impl SourceTextModule {
         // 2. Return unused.
     }
 
+    /// Says which module this is, for errors about what it imports.
+    fn imported_by(&self) -> String {
+        self.code.path.as_ref().map_or_else(String::new, |path| {
+            format!(", imported by `{}`", path.display())
+        })
+    }
+
+    /// The modules this one imports, in order.
+    pub(super) fn requests(&self) -> impl Iterator<Item = &super::ModuleRequest> {
+        self.code.requested_modules.iter()
+    }
+
     /// Abstract operation [`InitializeEnvironment ( )`][spec].
     ///
     /// [spec]: https://tc39.es/ecma262/#sec-source-text-module-record-initialize-environment
@@ -1615,14 +1654,18 @@ impl SourceTextModule {
                     .map_err(|err| match err {
                         ResolveExportError::NotFound => {
                             JsNativeError::syntax().with_message(format!(
-                                "could not find export `{}`",
-                                context.interner().resolve_expect(e.export_name())
+                                "could not find export `{}` of `{}`{}",
+                                context.interner().resolve_expect(e.export_name()),
+                                context.interner().resolve_expect(e.module_request()),
+                                self.imported_by(),
                             ))
                         }
                         ResolveExportError::Ambiguous => {
                             JsNativeError::syntax().with_message(format!(
-                                "could not resolve ambiguous export `{}`",
-                                context.interner().resolve_expect(e.export_name())
+                                "could not resolve ambiguous export `{}` of `{}`{}",
+                                context.interner().resolve_expect(e.export_name()),
+                                context.interner().resolve_expect(e.module_request()),
+                                self.imported_by(),
                             ))
                         }
                     })?;
@@ -1678,20 +1721,26 @@ impl SourceTextModule {
                     let name = name.to_js_string(compiler.interner());
                     // c. Else,
                     //    i. Let resolution be importedModule.ResolveExport(in.[[ImportName]]).
-                    let resolution = imported_module
-                        .resolve_export(&name, &mut HashSet::default(), compiler.interner())
-                        // ii. If resolution is either null or ambiguous, throw a SyntaxError exception.
-                        .map_err(|err| match err {
-                            ResolveExportError::NotFound => JsNativeError::syntax().with_message(
-                                format!("could not find export `{}`", name.to_std_string_escaped()),
-                            ),
-                            ResolveExportError::Ambiguous => {
-                                JsNativeError::syntax().with_message(format!(
-                                    "could not resolve ambiguous export `{}`",
-                                    name.to_std_string_escaped()
-                                ))
-                            }
-                        })?;
+                    let resolution =
+                        imported_module
+                            .resolve_export(&name, &mut HashSet::default(), compiler.interner())
+                            // ii. If resolution is either null or ambiguous, throw a SyntaxError exception.
+                            .map_err(|err| match err {
+                                ResolveExportError::NotFound => JsNativeError::syntax()
+                                    .with_message(format!(
+                                        "could not find export `{}` of `{}`{}",
+                                        name.to_std_string_escaped(),
+                                        module_request.specifier().to_std_string_escaped(),
+                                        self.imported_by(),
+                                    )),
+                                ResolveExportError::Ambiguous => JsNativeError::syntax()
+                                    .with_message(format!(
+                                        "could not resolve ambiguous export `{}` of `{}`{}",
+                                        name.to_std_string_escaped(),
+                                        module_request.specifier().to_std_string_escaped(),
+                                        self.imported_by(),
+                                    )),
+                            })?;
 
                     // 2. Perform ! env.CreateImmutableBinding(in.[[LocalName]], true).
                     // 3. Perform ! env.InitializeBinding(in.[[LocalName]], namespace).
@@ -2135,7 +2184,7 @@ fn async_module_execution_fulfilled(module: &Module, context: &mut Context) -> J
         let has_tla = m_src.code.has_tla;
         if has_tla {
             // i. Perform ExecuteAsyncModule(m).
-            m_src.execute_async(&m, context);
+            m_src.execute_async(&m, context)?;
             continue;
         }
         // c. Else,
@@ -2149,7 +2198,7 @@ fn async_module_execution_fulfilled(module: &Module, context: &mut Context) -> J
             let e = &JsError::from_opaque(e.into_opaque(context)?);
 
             // 1. Perform AsyncModuleExecutionRejected(m, result.[[Value]]).
-            async_module_execution_rejected(module, e, context)?;
+            async_module_execution_rejected(&m, e, context)?;
             continue;
         }
 
