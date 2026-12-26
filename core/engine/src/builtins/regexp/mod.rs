@@ -1157,21 +1157,29 @@ impl RegExp {
 
         // 13.b. Let inputIndex be the index into input of the character that was obtained from element lastIndex of S.
         // 13.c. Let r be matcher(input, inputIndex).
-        let r: Option<regress::Match> = match (full_unicode, input.as_str().variant()) {
+        let (r, is_exhausted) = match (full_unicode, input.as_str().variant()) {
             (true | false, JsStrVariant::Latin1(_)) => {
                 // TODO: Currently regress does not support latin1 encoding.
                 let input = input.to_vec();
 
                 // NOTE: We can use the faster ucs2 variant since there will never be two byte unicode.
-                matcher.find_from_ucs2(&input, last_index as usize).next()
+                let mut matches = matcher.find_from_ucs2(&input, last_index as usize);
+                (matches.next(), matches.is_exhausted())
             }
             (true, JsStrVariant::Utf16(input)) => {
-                matcher.find_from_utf16(input, last_index as usize).next()
+                let mut matches = matcher.find_from_utf16(input, last_index as usize);
+                (matches.next(), matches.is_exhausted())
             }
             (false, JsStrVariant::Utf16(input)) => {
-                matcher.find_from_ucs2(input, last_index as usize).next()
+                let mut matches = matcher.find_from_ucs2(input, last_index as usize);
+                (matches.next(), matches.is_exhausted())
             }
         };
+        if is_exhausted {
+            return Err(JsNativeError::range()
+                .with_message("regular expression needs too much memory")
+                .into());
+        }
 
         let Some(match_value) = r else {
             // d. If r is failure, then

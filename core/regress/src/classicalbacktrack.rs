@@ -73,9 +73,17 @@ pub(crate) struct MatchAttempter<'a, Input: InputIndexer> {
     re: &'a CompiledRegex,
     bts: Vec<BacktrackInsn<Input>>,
     s: State<Input::Position>,
+    /// Whether matching was given up, as it needed too much memory.
+    is_exhausted: bool,
 }
 
+/// The most memory backtracking can take, in bytes. It's as much as in V8.
+const MAX_BACKTRACK_BYTES: usize = 64 << 20;
+
 impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
+    /// The most ways to go on otherwise that are kept.
+    const MAX_BACKTRACKS: usize = MAX_BACKTRACK_BYTES / size_of::<BacktrackInsn<Input>>();
+
     pub(crate) fn new(re: &'a CompiledRegex, entry: Input::Position) -> Self {
         Self {
             re,
@@ -84,6 +92,7 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
                 loops: vec![LoopData::new(entry); re.loops as usize],
                 groups: vec![GroupData::new(); re.groups as usize],
             },
+            is_exhausted: false,
         }
     }
 
@@ -123,6 +132,14 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
         pos: Input::Position,
         ip: IP,
     ) -> Option<IP> {
+        // Only loops can add any number of them.
+        if self.bts.len() > Self::MAX_BACKTRACKS || self.is_exhausted {
+            self.is_exhausted = true;
+            // This leaves no other way to go on.
+            self.bts.truncate(1);
+            return None;
+        }
+
         let loop_data = &mut self.s.loops[loop_fields.loop_id as usize];
         let iteration = loop_data.iters;
 
@@ -1086,6 +1103,9 @@ impl<Input: InputIndexer> BacktrackExecutor<'_, Input> {
                 }
                 return Some(self.successful_match(pos, end));
             }
+            if self.matcher.is_exhausted {
+                return None;
+            }
             // Didn't find it at this position, try the next one.
             pos = inp.next_right_pos(pos)?;
         }
@@ -1097,6 +1117,10 @@ impl<Input: InputIndexer> exec::MatchProducer for BacktrackExecutor<'_, Input> {
 
     fn initial_position(&self, offset: usize) -> Option<Self::Position> {
         self.input.try_move_right(self.input.left_end(), offset)
+    }
+
+    fn is_exhausted(&self) -> bool {
+        self.matcher.is_exhausted
     }
 
     fn next_match(

@@ -262,3 +262,21 @@ fn regexp_no_panic_on_empty_class_quantifier() {
     // It should return null without panicking.
     run_test_actions([TestAction::assert_eq("/[]*1/u.exec()", JsValue::null())]);
 }
+
+#[test]
+fn matching_cant_take_all_memory() {
+    const TOO_MUCH: &str = "regular expression needs too much memory";
+    let sources = [
+        "/(?:(?:a*)*)*b/.test('a'.repeat(1e6))",
+        "/(?:a?){99999999}/.test('a')",
+        "/x|(?=(?:(?:a*)*)*b)/.test('a'.repeat(1e6))",
+    ];
+    run_test_actions(
+        sources.map(|source| {
+            TestAction::assert_native_error(source, JsNativeErrorKind::Range, TOO_MUCH)
+        }),
+    );
+    run_test_actions([TestAction::assert(
+        "/(?:ab?)*c/.test('ab'.repeat(1e5) + 'c')",
+    )]);
+}

@@ -22,6 +22,11 @@ pub trait MatchProducer: core::fmt::Debug {
         pos: Self::Position,
         next_start: &mut Option<Self::Position>,
     ) -> Option<Match>;
+
+    /// Whether matching was given up, as it needed too much memory.
+    fn is_exhausted(&self) -> bool {
+        false
+    }
 }
 
 /// A trait for executing a regex.
@@ -44,6 +49,12 @@ impl<Producer: MatchProducer> Matches<Producer> {
     pub fn new(mp: Producer, start: usize) -> Self {
         let position = mp.initial_position(start);
         Matches { mp, position }
+    }
+
+    /// Whether there may be more matches, but finding them needs too much
+    /// memory.
+    pub fn is_exhausted(&self) -> bool {
+        self.mp.is_exhausted()
     }
 }
 
