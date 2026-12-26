@@ -1023,7 +1023,8 @@ impl Array {
             // e. Set k to k + 1.
         }
         // 8. Return R.
-        Ok(js_string!(&r[..]).into())
+        let r = r.iter().map(JsString::as_str).collect::<Vec<_>>();
+        Ok(super::string::String::concat_all(&r, context)?.into())
     }
 
     /// `Array.prototype.toString( separator )`

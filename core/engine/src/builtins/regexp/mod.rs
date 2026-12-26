@@ -1163,16 +1163,16 @@ impl RegExp {
                 let input = input.to_vec();
 
                 // NOTE: We can use the faster ucs2 variant since there will never be two byte unicode.
-                let mut matches = matcher.find_from_ucs2(&input, last_index as usize);
-                (matches.next(), matches.is_exhausted())
+                let mut found = matcher.find_from_ucs2(&input, last_index as usize);
+                (found.next(), found.is_exhausted())
             }
             (true, JsStrVariant::Utf16(input)) => {
-                let mut matches = matcher.find_from_utf16(input, last_index as usize);
-                (matches.next(), matches.is_exhausted())
+                let mut found = matcher.find_from_utf16(input, last_index as usize);
+                (found.next(), found.is_exhausted())
             }
             (false, JsStrVariant::Utf16(input)) => {
-                let mut matches = matcher.find_from_ucs2(input, last_index as usize);
-                (matches.next(), matches.is_exhausted())
+                let mut found = matcher.find_from_ucs2(input, last_index as usize);
+                (found.next(), found.is_exhausted())
             }
         };
         if is_exhausted {

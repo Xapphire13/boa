@@ -563,6 +563,91 @@ fn interrupting_stops_code_that_cant_catch_it() {
     }
 }
 
+/// Counts how often it's asked, and says no in the end.
+#[derive(Default)]
+struct Asked {
+    checks: std::cell::Cell<u32>,
+    bytes: std::cell::Cell<u64>,
+}
+
+impl crate::context::HostHooks for Asked {
+    fn check(&self) -> bool {
+        self.checks.set(self.checks.get() + 1);
+        boa_gc::force_collect();
+        self.checks.get() < 3
+    }
+
+    fn can_allocate(&self, bytes: u64) -> bool {
+        self.bytes.set(bytes);
+        bytes < 1 << 25
+    }
+}
+
+#[test]
+fn hosts_can_have_a_look_before_code_runs_on() {
+    let hooks = std::rc::Rc::new(Asked::default());
+    let mut context = crate::context::ContextBuilder::new()
+        .host_hooks(hooks.clone())
+        .build()
+        .unwrap();
+    let source = "var a = []; for (let i = 0; i < 100; i++) a = [a, i]; a[1]";
+    for checks in [1, 2] {
+        context.interrupt_handle().request_check();
+        let last = context.eval(Source::from_bytes(source));
+        assert_eq!(last.unwrap(), JsValue::new(99));
+        assert_eq!(hooks.checks.get(), checks, "it's only asked once");
+    }
+    context.interrupt_handle().request_check();
+    let error = context.eval(Source::from_bytes("try { for (;;); } catch {}"));
+    assert!(error.unwrap_err().as_engine().is_some());
+    assert!(context.interrupt_handle().is_interrupted());
+    // It's no use asking then.
+    context.interrupt_handle().request_check();
+    assert!(context.interrupt_handle().is_interrupted());
+}
+
+#[test]
+fn hosts_can_refuse_large_strings_and_buffers() {
+    for source in [
+        "'x'.repeat(2 ** 25)",
+        "'x'.padStart(2 ** 25)",
+        "s + s",
+        "`${s}${s}`",
+        "s.concat(s)",
+        "[s, s].join('')",
+        "new ArrayBuffer(2 ** 25)",
+        "new Uint8Array(2 ** 25)",
+    ] {
+        let hooks = std::rc::Rc::new(Asked::default());
+        let mut context = crate::context::ContextBuilder::new()
+            .host_hooks(hooks.clone())
+            .build()
+            .unwrap();
+        let setup = "const s = 'x'.repeat(2 ** 24); s.length";
+        let length = context.eval(Source::from_bytes(setup)).unwrap();
+        assert_eq!(length, JsValue::new(1 << 24));
+        let source = format!("try {{ {source}; 1 }} catch {{ 2 }}");
+        let error = context.eval(Source::from_bytes(&source));
+        assert!(error.unwrap_err().as_engine().is_some(), "{source}");
+        assert_eq!(hooks.bytes.get(), 1 << 25, "{source}");
+    }
+}
+
+#[test]
+fn strings_have_a_longest_length() {
+    run_test_actions([
+        TestAction::assert_native_error(
+            "s = 'x'.repeat(2 ** 28); s + s",
+            JsNativeErrorKind::Range,
+            "invalid string length",
+        ),
+        TestAction::assert_eq(
+            "'ab'.repeat(3) + '\\u0100b'.repeat(2)",
+            js_string!("ababab\u{100}b\u{100}b"),
+        ),
+    ]);
+}
+
 #[test]
 fn deep_native_recursion_throws_uncatchable_error() {
     std::thread::Builder::new()

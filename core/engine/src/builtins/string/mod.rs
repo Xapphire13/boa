@@ -36,8 +36,9 @@ use super::{BuiltInBuilder, BuiltInConstructor, IntrinsicObject};
 mod string_iterator;
 pub(crate) use string_iterator::StringIterator;
 
+pub use crate::JsStr;
 #[cfg(feature = "annex-b")]
-pub use crate::{JsStr, js_str};
+pub use crate::js_str;
 
 /// The set of normalizers required for the `String.prototype.normalize` function.
 #[derive(Debug)]
@@ -229,8 +230,27 @@ impl String {
     /// The range of allowed values can be described like this: `[0, +∞)`.
     ///
     /// The resulting string can also not be larger than the maximum string size,
-    /// which can differ in JavaScript engines. In Boa it is `2^32 - 1`
-    pub(crate) const MAX_STRING_LENGTH: usize = u32::MAX as usize;
+    /// which can differ in JavaScript engines. In Boa it is `2^29 - 24`, as in V8.
+    pub(crate) const MAX_STRING_LENGTH: usize = (1 << 29) - 24;
+
+    /// The concatenation of `strings`, unless it's too long.
+    pub(crate) fn concat_all(strings: &[JsStr<'_>], context: &Context) -> JsResult<JsString> {
+        let length = strings
+            .iter()
+            .fold(0usize, |length, string| length.saturating_add(string.len()));
+        Self::check_length(length, context)?;
+        Ok(JsString::concat_array(strings))
+    }
+
+    /// Checks that there can be a string with `length` code units.
+    pub(crate) fn check_length(length: usize, context: &Context) -> JsResult<()> {
+        if length > Self::MAX_STRING_LENGTH {
+            return Err(JsNativeError::range()
+                .with_message("invalid string length")
+                .into());
+        }
+        context.check_allocation(length as u64)
+    }
 
     /// Abstract function `StringCreate( value, prototype )`.
     ///
@@ -660,7 +680,8 @@ impl String {
         for arg in args {
             // a. Let nextString be ? ToString(next).
             // b. Set R to the string-concatenation of R and nextString.
-            string = js_string!(&string, &arg.to_string(context)?);
+            let next = arg.to_string(context)?;
+            string = Self::concat_all(&[string.as_str(), next.as_str()], context)?;
         }
 
         // 5. Return R.
@@ -726,22 +747,27 @@ impl String {
             return Err(JsNativeError::range()
                 .with_message(
                     "repeat count must be a positive finite number \
-                        that doesn't overflow the maximum string length (2^32 - 1)",
+                        that doesn't overflow the maximum string length (2^29 - 24)",
                 )
                 .into());
         }
 
         let n = n as usize;
+        Self::check_length(n * len, context)?;
 
         // Charge each repetition against the VM loop-iteration limit.
-        let mut result = Vec::with_capacity(n);
         for _ in 0..n {
             crate::vm::opcode::IncrementLoopIteration::operation((), context)?;
-            result.push(string.as_str());
         }
 
         // 6. Return the String value that is made from n copies of S appended together.
-        Ok(JsString::concat_array(&result).into())
+        let result = match string.as_str().variant() {
+            crate::string::JsStrVariant::Latin1(string) => {
+                JsString::from(JsStr::latin1(&string.repeat(n)))
+            }
+            crate::string::JsStrVariant::Utf16(string) => JsString::from(&string.repeat(n)[..]),
+        };
+        Ok(result.into())
     }
 
     /// `String.prototype.slice( beginIndex [, endIndex] )`
@@ -1565,6 +1591,8 @@ impl String {
                 ))
                 .into());
         }
+
+        Self::check_length(int_max_length as usize, context)?;
 
         let filler_len = filler.len() as u64;
 

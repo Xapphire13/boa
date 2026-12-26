@@ -223,6 +223,24 @@ pub trait HostHooks {
     fn max_buffer_size(&self, _context: &mut Context) -> u64 {
         1_610_612_736 // 1.5 GiB
     }
+
+    /// Whether code can run on. It's called soon after
+    /// [`InterruptHandle::request_check`], between two of the script's
+    /// operations, so it can collect garbage. If it returns `false`, the
+    /// context is interrupted.
+    ///
+    /// [`InterruptHandle::request_check`]: crate::vm::InterruptHandle::request_check
+    fn check(&self) -> bool {
+        true
+    }
+
+    /// Whether a string or a buffer can take `bytes` more memory. It's only
+    /// called for large ones. It can collect garbage. If it returns `false`,
+    /// the context is interrupted.
+    fn can_allocate(&self, bytes: u64) -> bool {
+        let _ = bytes;
+        true
+    }
 }
 
 /// Default implementation of [`HostHooks`], which doesn't carry any state.

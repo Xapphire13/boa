@@ -1036,13 +1036,46 @@ impl Context {
         self.check_host_limits()
     }
 
+    /// Checks whether the context was interrupted, or the host wants to
+    /// interrupt it now.
+    #[inline]
+    pub(crate) fn check_interrupt(&self) -> JsResult<()> {
+        if self.vm.interrupt.is_pending() {
+            self.handle_interrupt()
+        } else {
+            Ok(())
+        }
+    }
+
+    #[cold]
+    fn handle_interrupt(&self) -> JsResult<()> {
+        if self.vm.interrupt.take_check() && !self.host_hooks().check() {
+            self.vm.interrupt.interrupt();
+        }
+        if self.vm.interrupt.is_interrupted() {
+            return Err(RuntimeLimitError::Interrupted.into());
+        }
+        Ok(())
+    }
+
+    /// Checks that `bytes` more can be allocated at once. Only large
+    /// allocations need to ask.
+    #[inline]
+    pub(crate) fn check_allocation(&self, bytes: u64) -> JsResult<()> {
+        /// What's worth asking the host about.
+        const LARGE: u64 = 1 << 20;
+        if bytes >= LARGE && !self.host_hooks().can_allocate(bytes) {
+            self.vm.interrupt.interrupt();
+            return Err(RuntimeLimitError::Interrupted.into());
+        }
+        Ok(())
+    }
+
     /// Checks the limits that don't depend on the state of the VM: whether the
     /// context was interrupted, and how much of the native stack is used.
     #[inline]
     pub(crate) fn check_host_limits(&self) -> JsResult<()> {
-        if self.vm.interrupt.is_interrupted() {
-            return Err(RuntimeLimitError::Interrupted.into());
-        }
+        self.check_interrupt()?;
         if self.vm.runtime_limits.is_native_stack_exceeded() {
             return Err(RuntimeLimitError::NativeStack.into());
         }

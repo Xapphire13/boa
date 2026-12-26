@@ -571,6 +571,8 @@ pub(crate) fn create_shared_byte_data_block(
             .into());
     }
 
+    context.check_allocation(size)?;
+
     // 1. Let db be a new Shared Data Block value consisting of size bytes. If it is impossible to
     //    create such a Shared Data Block, throw a RangeError exception.
     let size = size.try_into().map_err(|e| {

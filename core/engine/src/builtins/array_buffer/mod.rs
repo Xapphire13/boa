@@ -959,6 +959,8 @@ pub(crate) fn create_byte_data_block(
             .into());
     }
 
+    context.check_allocation(alloc_size)?;
+
     // 1. Let db be a new Data Block value consisting of size bytes. If it is impossible to
     //    create such a Data Block, throw a RangeError exception.
     let alloc_size = alloc_size.try_into().map_err(|e| {
