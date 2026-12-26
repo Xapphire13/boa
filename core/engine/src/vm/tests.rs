@@ -672,3 +672,13 @@ fn deep_native_recursion_throws_uncatchable_error() {
         .join()
         .expect("no source overflows the stack");
 }
+
+#[test]
+fn uncatchable_errors_after_an_await_reach_the_host() {
+    let mut context = Context::default();
+    context.runtime_limits_mut().set_loop_iteration_limit(100);
+    let source = "(async () => { await 0; for (;;); })().catch(() => {})";
+    context.eval(Source::from_bytes(source)).unwrap();
+    let error = context.run_jobs().expect_err("the loop is stopped");
+    assert!(error.as_engine().is_some(), "{error}");
+}
