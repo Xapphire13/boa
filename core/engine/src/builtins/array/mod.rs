@@ -290,6 +290,50 @@ impl BuiltInConstructor for Array {
     }
 }
 
+/// Sorts `items`, keeping the order of equal ones.
+///
+/// `compare` may say anything: the order is only as good as that, but this always ends.
+/// It isn't called again once it has failed.
+fn merge_sort<F>(mut items: Vec<JsValue>, mut compare: F) -> JsResult<Vec<JsValue>>
+where
+    F: FnMut(&JsValue, &JsValue) -> JsResult<Ordering>,
+{
+    /// How long the runs are that are sorted by insertion first.
+    const RUN: usize = 8;
+
+    for run in items.chunks_mut(RUN) {
+        for end in 1..run.len() {
+            let mut at = end;
+            while at > 0 && compare(&run[at - 1], &run[at])? == Ordering::Greater {
+                run.swap(at - 1, at);
+                at -= 1;
+            }
+        }
+    }
+
+    let mut width = RUN;
+    while width < items.len() {
+        let mut merged = Vec::with_capacity(items.len());
+        for pair in items.chunks(width.saturating_mul(2)) {
+            let (mut left, mut right) = pair.split_at(width.min(pair.len()));
+            while let ([x, left_rest @ ..], [y, right_rest @ ..]) = (left, right) {
+                if compare(x, y)? == Ordering::Greater {
+                    merged.push(y.clone());
+                    right = right_rest;
+                } else {
+                    merged.push(x.clone());
+                    left = left_rest;
+                }
+            }
+            merged.extend_from_slice(left);
+            merged.extend_from_slice(right);
+        }
+        items = merged;
+        width = width.saturating_mul(2);
+    }
+    Ok(items)
+}
+
 impl Array {
     /// Optimized helper function, that sets the length of the array.
     fn set_length(o: &JsObject, len: u64, context: &mut Context) -> JsResult<()> {
@@ -2668,18 +2712,9 @@ impl Array {
             // e. Set k to k + 1.
         }
         // 4. Sort items using an implementation-defined sequence of calls to SortCompare. If any such call returns an abrupt completion, stop before performing any further calls to SortCompare and return that Completion Record.
-        let mut sort_err = Ok(());
-        items.sort_by(|x, y| {
-            if sort_err.is_ok() {
-                sort_compare(x, y, context).unwrap_or_else(|err| {
-                    sort_err = Err(err);
-                    Ordering::Equal
-                })
-            } else {
-                Ordering::Equal
-            }
-        });
-        sort_err?;
+        // NOTE: The standard library's sorts panic if the order isn't total, which that of
+        //       a script's comparison function doesn't have to be.
+        let items = merge_sort(items, |x, y| sort_compare(x, y, context))?;
 
         // 5. Return items.
         Ok(items)

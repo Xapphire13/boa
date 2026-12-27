@@ -955,6 +955,37 @@ fn array_sort() {
 }
 
 #[test]
+fn array_sort_is_stable() {
+    run_test_actions([
+        TestAction::run(
+            "let arr = Array.from({ length: 1000 }, (_, i) => ({ key: (i * 7919) % 13, i }));",
+        ),
+        TestAction::run("arr.sort((a, b) => a.key - b.key);"),
+        TestAction::assert(
+            "arr.every((x, i) => i === 0 || arr[i - 1].key < x.key || (arr[i - 1].key === x.key && arr[i - 1].i < x.i))",
+        ),
+    ]);
+}
+
+#[test]
+fn array_sort_with_an_inconsistent_order() {
+    run_test_actions([
+        TestAction::run("let arr = Array.from({ length: 1000 }, (_, i) => (i * 7919) % 1000);"),
+        TestAction::run(
+            "let seed = 1; const any = () => (seed = (seed * 48271) % 2147483647) % 3 - 1;",
+        ),
+        TestAction::run(
+            "arr.sort(any); arr.sort(() => 1); arr.sort((a, b) => a < b); arr.sort(() => NaN);",
+        ),
+        // Nothing got lost.
+        TestAction::assert("arr.length === 1000 && new Set(arr).size === 1000"),
+        TestAction::assert(
+            "let calls = 0; try { arr.sort(() => { calls++; throw 1; }) } catch {} calls === 1",
+        ),
+    ]);
+}
+
+#[test]
 fn array_of_neg_zero() {
     run_test_actions([
         TestAction::run("let arr = [-0, -0, -0, -0];"),
