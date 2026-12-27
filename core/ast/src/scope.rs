@@ -171,6 +171,8 @@ pub(crate) struct Inner {
     function: bool,
     // Has the `this` been accessed/escaped outside the function environment boundary.
     this_escaped: Cell<bool>,
+    // Is this the scope of an arrow function, which has no `this` of its own.
+    arrow: Cell<bool>,
 
     context: Rc<ScopeContext>,
 }
@@ -187,6 +189,7 @@ impl Scope {
                 bindings: RefCell::default(),
                 function: true,
                 this_escaped: Cell::new(false),
+                arrow: Cell::new(false),
                 context: Rc::default(),
             }),
         }
@@ -202,6 +205,7 @@ impl Scope {
                 bindings: RefCell::default(),
                 function,
                 this_escaped: Cell::new(false),
+                arrow: Cell::new(false),
                 context: parent.inner.context.clone(),
                 outer: Some(parent),
             }),
@@ -398,24 +402,26 @@ impl Scope {
         }
     }
 
+    /// Marks this as the scope of an arrow function.
+    pub(crate) fn set_arrow(&self) {
+        self.inner.arrow.set(true);
+    }
+
     /// Escape enclosing function environment's `this`.
+    ///
+    /// Arrow functions don't have one, however many of them are nested, so this is about the
+    /// first function outside of them.
     pub fn escape_this_in_enclosing_function_scope(&self) {
         let mut current = self;
-        let mut crossed_function_border = false;
-
         loop {
-            if crossed_function_border && current.is_function() {
+            if current.is_function() && !current.inner.arrow.get() {
                 current.inner.this_escaped.set(true);
                 return;
             }
-            if let Some(outer) = &current.inner.outer {
-                if current.is_function() {
-                    crossed_function_border = true;
-                }
-                current = outer;
-            } else {
+            let Some(outer) = &current.inner.outer else {
                 return;
-            }
+            };
+            current = outer;
         }
     }
 

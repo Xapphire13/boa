@@ -324,3 +324,38 @@ fn function_constructor_nested_lexical_binding() {
         42,
     )]);
 }
+
+#[test]
+fn nested_arrow_functions_have_the_outer_this() {
+    run_test_actions([
+        TestAction::run(indoc! {r#"
+            class C {
+                #p = 1;
+                z = 2;
+                field = () => () => () => this.z;
+                called() { return (() => (() => this.z)())(); }
+                returned() { return (() => () => this.z)()(); }
+                named() { const a = () => { const b = () => this.z; return b(); }; return a(); }
+                mapped() { return [1].map(() => [1].map(() => this.z)[0])[0]; }
+                hidden() { return (() => (() => this.#p)())(); }
+                parameter() { return ((a = () => () => this.z) => a()())(); }
+                inside() { return (() => class { f = () => this === undefined; g() { return (() => () => this)()(); } })(); }
+            }
+            const c = new C();
+            const o = { z: 3, f() { return (() => (() => this.z)())(); } };
+            function F() { return (() => (() => this.z)())(); }
+        "#}),
+        TestAction::assert_eq("c.field()()()", 2),
+        TestAction::assert_eq("c.called()", 2),
+        TestAction::assert_eq("c.returned()", 2),
+        TestAction::assert_eq("c.named()", 2),
+        TestAction::assert_eq("c.mapped()", 2),
+        TestAction::assert_eq("c.hidden()", 1),
+        TestAction::assert_eq("c.parameter()", 2),
+        TestAction::assert(
+            "{ const I = c.inside(); const i = new I(); i.g() === i && i.f() === false }",
+        ),
+        TestAction::assert_eq("o.f()", 3),
+        TestAction::assert_eq("F.call({ z: 4 })", 4),
+    ]);
+}
