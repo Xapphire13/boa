@@ -607,6 +607,47 @@ fn hosts_can_have_a_look_before_code_runs_on() {
 }
 
 #[test]
+fn functions_know_where_they_start() {
+    use crate::builtins::function::{BoundFunction, OrdinaryFunction};
+
+    let source = indoc! {r"
+        function declared() {
+        }
+        const o = {
+            method(a,
+                b) { return a; },
+        };
+        class Empty {}
+        class Full {
+            constructor() {}
+        }
+        const arrow = () =>
+            1;
+    "};
+    let mut context = Context::default();
+    context.eval(Source::from_bytes(source)).unwrap();
+    for (function, name, start) in [
+        ("declared", "declared", Some((1, 21))),
+        ("o.method", "method", Some((5, 12))),
+        ("Empty", "Empty", None),
+        ("Full", "Full", Some((9, 19))),
+        ("arrow", "arrow", Some((12, 5))),
+        ("declared.bind(o, 1)", "declared", Some((1, 21))),
+    ] {
+        let value = context.eval(Source::from_bytes(function)).unwrap();
+        let mut object = value.as_object().unwrap();
+        let target =
+            (object.downcast_ref::<BoundFunction>()).map(|bound| bound.target_function().clone());
+        object = target.unwrap_or(object);
+        let object = object.downcast_ref::<OrdinaryFunction>().unwrap();
+        let code = object.codeblock();
+        assert_eq!(code.name().to_std_string_escaped(), name);
+        let start = start.map(|(line, column)| Position::new(line, column));
+        assert_eq!(code.start(), start, "{function}");
+    }
+}
+
+#[test]
 fn hosts_can_refuse_large_strings_and_buffers() {
     for source in [
         "'x'.repeat(2 ** 25)",

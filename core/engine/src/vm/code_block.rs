@@ -11,7 +11,10 @@ use crate::{
     object::JsObject,
 };
 use bitflags::bitflags;
-use boa_ast::scope::{BindingLocator, Scope};
+use boa_ast::{
+    Position,
+    scope::{BindingLocator, Scope},
+};
 use boa_gc::{Finalize, Gc, Trace, empty_trace};
 use itertools::Itertools;
 use std::{cell::Cell, fmt::Display, fmt::Write as _};
@@ -162,6 +165,10 @@ pub struct CodeBlock {
     /// Bytecode to source code mapping.
     pub(crate) source_info: SourceInfo,
 
+    /// Where the body of the function starts, if it's one with a body.
+    #[unsafe_ignore_trace]
+    pub(crate) start: Option<Position>,
+
     pub(crate) global_lexs: Box<[u32]>,
     pub(crate) global_fns: Box<[GlobalFunctionBinding]>,
     pub(crate) global_vars: Box<[u32]>,
@@ -198,6 +205,7 @@ impl CodeBlock {
                 name,
                 SpannedSourceText::new_empty(),
             ),
+            start: None,
             global_lexs: Box::default(),
             global_fns: Box::default(),
             global_vars: Box::default(),
@@ -217,6 +225,15 @@ impl CodeBlock {
     #[must_use]
     pub fn path(&self) -> &SourcePath {
         self.source_info.map().path()
+    }
+
+    /// Retrieves where the body of the function starts in its source code.
+    ///
+    /// Returns `None` for code outside functions, and for constructors that
+    /// classes have by default.
+    #[must_use]
+    pub const fn start(&self) -> Option<Position> {
+        self.start
     }
 
     /// Check if the function is traced.

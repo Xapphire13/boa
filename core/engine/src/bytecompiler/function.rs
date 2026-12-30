@@ -6,6 +6,7 @@ use crate::{
     vm::{CodeBlock, CodeBlockFlags, source_info::SourcePath},
 };
 use boa_ast::{
+    Spanned,
     function::{FormalParameterList, FunctionBody},
     scope::{FunctionScopes, Scope},
 };
@@ -225,7 +226,8 @@ impl FunctionCompiler {
         compiler.params = parameters.clone();
         compiler.parameter_scope = scopes.parameter_scope();
 
-        let code = compiler.finish();
+        let mut code = compiler.finish();
+        code.start = Some(body.span().start());
 
         Gc::new(code)
     }

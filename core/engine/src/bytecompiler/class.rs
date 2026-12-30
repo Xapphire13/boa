@@ -4,7 +4,7 @@ use crate::{
     vm::{CodeBlock, CodeBlockFlags, opcode::BindingOpcode},
 };
 use boa_ast::{
-    Expression,
+    Expression, Spanned,
     expression::Identifier,
     function::{
         ClassDeclaration, ClassElement, ClassElementName, ClassExpression, FormalParameterList,
@@ -156,8 +156,9 @@ impl ByteCompiler<'_> {
             class.super_ref.is_some(),
         );
 
-        let code = Gc::new(compiler.finish());
-        let index = self.push_function_to_constants(code);
+        let mut code = compiler.finish();
+        code.start = (class.constructor).map(|constructor| constructor.body().span().start());
+        let index = self.push_function_to_constants(Gc::new(code));
 
         let class_register = self.register_allocator.alloc();
         self.emit_get_function(&class_register, index);
