@@ -229,8 +229,10 @@ pub trait HostHooks {
     /// operations, so it can collect garbage. If it returns `false`, the
     /// context is interrupted.
     ///
+    /// [`Context::stack_trace`] has where the script is.
+    ///
     /// [`InterruptHandle::request_check`]: crate::vm::InterruptHandle::request_check
-    fn check(&self) -> bool {
+    fn check(&self, _context: &Context) -> bool {
         true
     }
 

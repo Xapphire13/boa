@@ -568,10 +568,18 @@ fn interrupting_stops_code_that_cant_catch_it() {
 struct Asked {
     checks: std::cell::Cell<u32>,
     bytes: std::cell::Cell<u64>,
+    /// The functions that were running, and at which lines.
+    calls: std::cell::RefCell<Vec<(String, u32)>>,
 }
 
 impl crate::context::HostHooks for Asked {
-    fn check(&self) -> bool {
+    fn check(&self, context: &Context) -> bool {
+        let calls = context.stack_trace().map(|frame| {
+            let place = frame.position();
+            let line = place.position.map_or(0, Position::line_number);
+            (place.function_name.to_std_string_escaped(), line)
+        });
+        self.calls.replace(calls.collect());
         self.checks.set(self.checks.get() + 1);
         boa_gc::force_collect();
         self.checks.get() < 3
@@ -604,6 +612,45 @@ fn hosts_can_have_a_look_before_code_runs_on() {
     // It's no use asking then.
     context.interrupt_handle().request_check();
     assert!(context.interrupt_handle().is_interrupted());
+}
+
+#[test]
+fn hosts_can_see_where_a_script_is() {
+    let hooks = std::rc::Rc::new(Asked::default());
+    let mut context = crate::context::ContextBuilder::new()
+        .host_hooks(hooks.clone())
+        .build()
+        .unwrap();
+    let handle = context.interrupt_handle();
+    context
+        .register_global_callable(
+            js_string!("ask"),
+            0,
+            // SAFETY: it holds nothing that's traced.
+            unsafe {
+                NativeFunction::from_closure(move |_, _, _| {
+                    handle.request_check();
+                    Ok(JsValue::undefined())
+                })
+            },
+        )
+        .unwrap();
+    let source = indoc! {r"
+        function inner() {
+            ask();
+            for (let i = 0; i < 9; i++) {
+                i;
+            }
+        }
+        function outer() {
+            inner();
+        }
+        outer();
+    "};
+    context.eval(Source::from_bytes(source)).unwrap();
+    let calls = hooks.calls.take();
+    let calls: Vec<_> = calls.iter().map(|(name, line)| (&**name, *line)).collect();
+    assert_eq!(calls, [("inner", 3), ("outer", 8), ("<main>", 10)]);
 }
 
 #[test]

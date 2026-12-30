@@ -1049,7 +1049,7 @@ impl Context {
 
     #[cold]
     fn handle_interrupt(&self) -> JsResult<()> {
-        if self.vm.interrupt.take_check() && !self.host_hooks().check() {
+        if self.vm.interrupt.take_check() && !self.host_hooks().check(self) {
             self.vm.interrupt.interrupt();
         }
         if self.vm.interrupt.is_interrupted() {
