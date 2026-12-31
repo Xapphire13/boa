@@ -41,7 +41,18 @@ impl<T: Debug + Trace + Finalize> TransitionMap<T> {
 #[derive(Default, Debug, Trace, Finalize)]
 struct Inner {
     properties: Option<Box<TransitionMap<TransitionKey>>>,
-    prototypes: Option<Box<TransitionMap<JsPrototype>>>,
+
+    /// By the prototype's address. The prototype itself would be kept alive by
+    /// this, and through its constructor its whole realm, for as long as there's
+    /// the shape this is in. A shape keeps its prototype alive, so as long as
+    /// one can still be upgraded, no other object has that address.
+    prototypes: Option<Box<TransitionMap<usize>>>,
+}
+
+fn address(prototype: &JsPrototype) -> usize {
+    prototype
+        .as_ref()
+        .map_or(0, |prototype| std::ptr::from_ref(prototype.as_ref()).addr())
 }
 
 /// Holds a forward reference to a previously created transition.
@@ -66,7 +77,7 @@ impl ForwardTransition {
     }
 
     /// Insert a prototype transition.
-    pub(super) fn insert_prototype(&self, key: JsPrototype, value: &Gc<SharedShapeInner>) {
+    pub(super) fn insert_prototype(&self, key: &JsPrototype, value: &Gc<SharedShapeInner>) {
         let mut this = self.inner.borrow_mut();
         let prototypes = this.prototypes.get_or_insert_with(Box::default);
 
@@ -74,7 +85,7 @@ impl ForwardTransition {
             prototypes.map.retain(|_, v| v.is_upgradable());
         }
 
-        prototypes.map.insert(key, WeakGc::new(value));
+        prototypes.map.insert(address(key), WeakGc::new(value));
     }
 
     /// Get a property transition, return [`None`] otherwise.
@@ -88,7 +99,7 @@ impl ForwardTransition {
     pub(super) fn get_prototype(&self, key: &JsPrototype) -> Option<WeakGc<SharedShapeInner>> {
         let this = self.inner.borrow();
         let transitions = this.prototypes.as_ref()?;
-        transitions.map.get(key).cloned()
+        transitions.map.get(&address(key)).cloned()
     }
 
     /// Prunes the [`WeakGc`]s that have been garbage collected.
