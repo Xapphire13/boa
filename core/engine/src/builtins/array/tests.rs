@@ -1072,3 +1072,60 @@ fn array_prototype_find_edge_cases() {
         "#}),
     ]);
 }
+
+#[test]
+fn spreading_arrays_looks_like_iterating_them() {
+    run_test_actions([
+        TestAction::run_harness(),
+        TestAction::assert(
+            "arrayEquals([0, ...[1, 2.5, 'a'], ...[], ...[3]], [0, 1, 2.5, 'a', 3])",
+        ),
+        TestAction::assert(
+            "arrayEquals(((...all) => all)(...[1, 2], 3, ...['a']), [1, 2, 3, 'a'])",
+        ),
+        // Those that aren't there are `undefined`, or the prototype's.
+        TestAction::run("let long = [1]; long.length = 3; const [, , ...tail] = [1, 2, 3, 4];"),
+        TestAction::assert("arrayEquals([...long], [1, undefined, undefined])"),
+        TestAction::assert("0 in [...[, 1]] && arrayEquals(tail, [3, 4])"),
+        TestAction::run("Array.prototype[1] = 'proto';"),
+        TestAction::assert(
+            "arrayEquals([...long, ...[1, , 2]], [1, 'proto', undefined, 1, 'proto', 2])",
+        ),
+        TestAction::run("delete Array.prototype[1];"),
+        TestAction::assert(indoc! {r#"
+                const read = [1, 2, 3];
+                Object.defineProperty(read, 1, { get() { read.push(4); return "got"; } });
+                arrayEquals([...read], [1, "got", 3, 4])
+            "#}),
+        // One that was begun goes on from there, and is over after.
+        TestAction::assert(indoc! {r#"
+                const begun = [1, 2, 3].values();
+                begun.next();
+                arrayEquals([...begun], [2, 3]) && begun.next().done && [...begun].length === 0
+            "#}),
+        TestAction::assert(indoc! {r#"
+                arrayEquals([...["a", "b"].keys()], [0, 1])
+                    && [...["a"].entries()][0].join() === "0,a"
+                    && arrayEquals([...new Uint8Array([1, 2])], [1, 2])
+            "#}),
+        TestAction::assert(indoc! {r#"
+                class Doubled extends Array {
+                    *[Symbol.iterator]() { for (let i = 0; i < this.length; i++) yield this[i] * 2; }
+                }
+                arrayEquals([...Doubled.from([1, 2])], [2, 4])
+            "#}),
+        TestAction::assert(indoc! {r#"
+                const iterators = Object.getPrototypeOf([][Symbol.iterator]());
+                const { next } = iterators;
+                let calls = 0;
+                iterators.next = function () { calls++; return next.call(this); };
+                const copy = [...[1, 2]];
+                iterators.next = next;
+                arrayEquals(copy, [1, 2]) && calls === 3
+            "#}),
+        TestAction::assert(indoc! {r#"
+                const { name, length } = Object.getPrototypeOf([].values()).next;
+                name === "next" && length === 0
+            "#}),
+    ]);
+}

@@ -2,7 +2,7 @@
 
 use crate::{
     Context, JsResult, JsValue,
-    builtins::{BuiltInBuilder, IntrinsicObject},
+    builtins::{ArrayIterator, BuiltInBuilder, IntrinsicObject},
     context::intrinsics::Intrinsics,
     error::JsNativeError,
     js_string,
@@ -13,6 +13,7 @@ use crate::{
     vm::CompletionRecord,
 };
 use boa_gc::{Finalize, Trace};
+use thin_vec::ThinVec;
 
 mod async_from_sync_iterator;
 pub(crate) mod iterator_constructor;
@@ -541,6 +542,19 @@ impl IteratorRecord {
             // 6. Return result.
             Ok(iter.done)
         })
+    }
+
+    /// Ends the iteration and returns all the values that are left, if it's that of an array
+    /// and nobody could tell the difference from [`step_value`](Self::step_value). Returns
+    /// `None` and does nothing if not.
+    pub(crate) fn take_rest_of_array(&mut self, context: &Context) -> Option<ThinVec<JsValue>> {
+        let next = context.intrinsics().objects().array_iterator_next();
+        if self.done || !JsObject::equals(self.next_method.as_object().as_ref()?, next) {
+            return None;
+        }
+        let rest = self.iterator.downcast_mut::<ArrayIterator>()?.take_rest()?;
+        self.done = true;
+        Some(rest)
     }
 
     /// `IteratorStepValue ( iteratorRecord )`

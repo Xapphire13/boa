@@ -20,6 +20,7 @@ use crate::{
     symbol::JsSymbol,
 };
 use boa_gc::{Finalize, Trace};
+use thin_vec::ThinVec;
 
 /// The Array Iterator object represents an iteration over an array. It implements the iterator protocol.
 ///
@@ -38,9 +39,26 @@ pub(crate) struct ArrayIterator {
 
 impl IntrinsicObject for ArrayIterator {
     fn init(realm: &Realm) {
+        let next = BuiltInBuilder::callable_with_object(
+            realm,
+            realm
+                .intrinsics()
+                .objects()
+                .array_iterator_next()
+                .clone()
+                .into(),
+            Self::next,
+        )
+        .name(js_string!("next"))
+        .build();
+
         BuiltInBuilder::with_intrinsic::<Self>(realm)
             .prototype(realm.intrinsics().constructors().iterator().prototype())
-            .static_method(Self::next, js_string!("next"), 0)
+            .static_property(
+                js_string!("next"),
+                next,
+                Attribute::WRITABLE | Attribute::NON_ENUMERABLE | Attribute::CONFIGURABLE,
+            )
             .static_property(
                 JsSymbol::to_string_tag(),
                 js_string!("Array Iterator"),
@@ -83,6 +101,26 @@ impl ArrayIterator {
             Self::new(array, kind),
         );
         array_iterator.into()
+    }
+
+    /// Takes all the values that are left at once, if nobody could tell the difference from
+    /// calling `next` for each: it iterates the values of an array without holes and getters.
+    pub(crate) fn take_rest(&mut self) -> Option<ThinVec<JsValue>> {
+        if self.done || !matches!(self.kind, PropertyNameKind::Value) || !self.array.is_array() {
+            return None;
+        }
+        let array = self.array.borrow();
+        let mut values = array.properties().to_dense_indexed_properties()?;
+        let len = array.properties().storage.first()?.as_i32()?;
+        // The values past those would come from the prototype.
+        if usize::try_from(len).ok()? != values.len() {
+            return None;
+        }
+        let next = usize::try_from(self.next_index).ok()?;
+        values.drain(..next.min(values.len()));
+        drop(array);
+        self.done = true;
+        Some(values)
     }
 
     /// %ArrayIteratorPrototype%.next( )

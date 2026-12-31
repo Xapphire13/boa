@@ -1,5 +1,5 @@
 use crate::{
-    Context, JsExpect, JsResult, JsValue,
+    Context, JsExpect, JsObject, JsResult, JsValue,
     builtins::Array,
     string::StaticJsStrings,
     vm::opcode::{Operation, RegisterOperand},
@@ -49,7 +49,11 @@ impl PushValueToArray {
             .get_register(array.into())
             .as_object()
             .js_expect("should be an object")?;
+        Self::push(&o, value, context)
+    }
 
+    #[inline(always)]
+    fn push(o: &JsObject, value: JsValue, context: &mut Context) -> JsResult<()> {
         // Fast path: push directly to dense indexed storage.
         {
             let mut o_mut = o.borrow_mut();
@@ -125,6 +129,13 @@ impl PushIteratorToArray {
             .iterators
             .pop()
             .js_expect("iterator stack should have at least an iterator")?;
+        if let Some(values) = iterator.take_rest_of_array(context) {
+            let array = array.as_object().js_expect("should be an object")?;
+            for value in values {
+                PushValueToArray::push(&array, value, context)?;
+            }
+            return Ok(());
+        }
         while let Some(next) = iterator.step_value(context)? {
             Array::push(&array, &[next], context)?;
         }
