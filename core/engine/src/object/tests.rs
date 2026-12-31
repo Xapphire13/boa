@@ -141,3 +141,63 @@ fn computed_properties() {
     let map = map.downcast_ref::<Map>().expect("it's a map");
     assert_eq!(map.0.keys().collect::<Vec<_>>(), ["a", "b", "d"]);
 }
+
+#[test]
+fn objects_that_stand_for_others() {
+    use crate::{
+        Context, JsData, JsObject, JsResult, Source, js_string, object::StandsFor,
+        property::Attribute,
+    };
+    use boa_gc::{Finalize, Trace};
+
+    #[derive(Debug, Trace, Finalize, JsData)]
+    struct Stand(JsObject);
+
+    impl StandsFor for Stand {
+        fn target(object: &JsObject, _: &mut Context) -> JsResult<JsObject> {
+            Ok(object.downcast_ref::<Self>().expect("it's one").0.clone())
+        }
+    }
+
+    let context = &mut Context::default();
+    let prototype = context.intrinsics().constructors().object().prototype();
+    let (first, second) = (
+        JsObject::from_proto_and_data(prototype.clone(), ()),
+        JsObject::from_proto_and_data(prototype, ()),
+    );
+    let stand = JsObject::from_standing_data(Stand(first.clone()));
+    for (name, object) in [("first", &first), ("second", &second), ("stand", &stand)] {
+        context
+            .register_global_property(js_string!(name), object.clone(), Attribute::all())
+            .expect("the global is new");
+    }
+    let mut check = |all: &[(&str, &str)]| {
+        for (source, expected) in all {
+            let value = context.eval(Source::from_bytes(source)).expect(source);
+            let value = value.to_string(context).expect(source);
+            assert_eq!(value.to_std_string_escaped(), *expected, "{source}");
+        }
+    };
+    check(&[
+        ("function get() { return stand.a }; stand.a = 1; get(); get() + first.a", "2"),
+        ("function set(to) { stand.s = to }; set(1); set(2); first.s", "2"),
+        (
+            "Object.defineProperty(stand, 'own', { get() { return this === stand }, configurable: true });
+             stand.own",
+            "true",
+        ),
+        ("first.own", "false"),
+        ("Object.keys(stand).join()", "a,s"),
+        ("'a' in stand && delete stand.a && !('a' in first)", "true"),
+        ("Object.getPrototypeOf(stand) === Object.prototype", "true"),
+        ("stand === first", "false"),
+        ("first.a = 5; second.b = 6; get()", "5"),
+    ]);
+    stand.downcast_mut::<Stand>().expect("it's one").0 = second;
+    check(&[
+        ("String(get())", "undefined"),
+        ("second.x = second.a = 7; get()", "7"),
+        ("set(8); [first.s, second.s].join()", "2,8"),
+        ("Object.keys(stand).join()", "b,a,x,s"),
+    ]);
+}

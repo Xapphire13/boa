@@ -37,6 +37,7 @@ mod datatypes;
 mod jsobject;
 mod operations;
 mod property_map;
+mod standing;
 
 pub mod shape;
 
@@ -45,6 +46,7 @@ pub(crate) use builtins::*;
 pub use computed::ComputedProperties;
 pub use datatypes::JsData;
 pub use jsobject::*;
+pub use standing::StandsFor;
 
 /// Const `constructor`, usually set on prototypes as a key to point to their respective constructor object.
 pub const CONSTRUCTOR: JsString = js_string!("constructor");
