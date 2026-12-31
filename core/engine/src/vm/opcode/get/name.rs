@@ -1,7 +1,10 @@
 use crate::{
     Context, JsResult, JsValue,
     error::JsNativeError,
-    object::{internal_methods::InternalMethodPropertyContext, shape::slot::SlotAttributes},
+    object::{
+        internal_methods::{InternalMethodPropertyContext, this_of_accessor},
+        shape::slot::SlotAttributes,
+    },
     property::PropertyKey,
     vm::opcode::{IndexOperand, Operation, RegisterOperand},
 };
@@ -71,11 +74,9 @@ impl GetNameGlobal {
 
                 drop(object_borrowed);
                 if slot.attributes.has_get() && result.is_object() {
-                    result = result.as_object().expect("should contain getter").call(
-                        &object.clone().into(),
-                        &[],
-                        context,
-                    )?;
+                    let this = this_of_accessor(&result, object.clone().into(), context);
+                    let getter = result.as_object().expect("should contain getter");
+                    result = getter.call(&this, &[], context)?;
                 }
                 context.vm.set_register(dst.into(), result);
                 return Ok(());

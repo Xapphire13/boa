@@ -1,4 +1,9 @@
-use crate::{JsNativeErrorKind, TestAction, run_test_actions};
+use crate::{
+    Context, JsNativeErrorKind, JsObject, JsValue, NativeFunction, Source, TestAction, js_string,
+    property::{Attribute, PropertyDescriptor},
+    realm::Realm,
+    run_test_actions,
+};
 use indoc::indoc;
 
 #[test]
@@ -200,4 +205,82 @@ fn objects_that_stand_for_others() {
         ("set(8); [first.s, second.s].join()", "2,8"),
         ("Object.keys(stand).join()", "b,a,x,s"),
     ]);
+}
+
+#[test]
+fn global_accessors_get_the_global_this() {
+    #[derive(Debug, Default)]
+    struct Hooks(std::cell::RefCell<Option<JsObject>>);
+
+    impl crate::context::HostHooks for Hooks {
+        fn create_global_this(
+            &self,
+            _: &crate::context::intrinsics::Intrinsics,
+        ) -> Option<JsObject> {
+            let this = JsObject::with_null_proto();
+            *self.0.borrow_mut() = Some(this.clone());
+            Some(this)
+        }
+    }
+
+    let hooks = std::rc::Rc::new(Hooks::default());
+    let context = &mut Context::builder()
+        .host_hooks(hooks.clone())
+        .build()
+        .unwrap();
+    let native = |this: &JsValue, _: &[JsValue], context: &mut Context| {
+        let global = context.global_object();
+        let is_global = this.as_object().is_some_and(|this| this == global);
+        Ok(is_global.into())
+    };
+    let native = NativeFunction::from_fn_ptr(native).to_js_function(context.realm());
+    let own = PropertyDescriptor::builder()
+        .get(native)
+        .enumerable(true)
+        .configurable(true);
+    let global = context.global_object();
+    global
+        .define_property_or_throw(js_string!("native"), own, context)
+        .unwrap();
+    let source = "var seen = [];
+        const given = Object.getOwnPropertyDescriptor({
+            get x() { 'use strict'; seen.push(this); return 1 },
+            set x(value) { 'use strict'; seen.push(this) },
+        }, 'x');";
+    context.eval(Source::from_bytes(source)).unwrap();
+    let given = context.eval(Source::from_bytes("given")).unwrap();
+    let given = given.to_property_descriptor(context).unwrap();
+    global
+        .define_property_or_throw(js_string!("x"), given, context)
+        .unwrap();
+    // Twice in the same place, so that it's also read from the inline cache.
+    let source = "for (let i = 0; i < 3; i++) { x; typeof x; x = 2; if (!native) throw i }
+        seen.length === 9 && seen.every(one => one === globalThis)";
+    let result = context.eval(Source::from_bytes(source)).unwrap();
+    assert_eq!(result, JsValue::from(true));
+    assert!(hooks.0.borrow().is_some());
+}
+
+#[test]
+fn natives_know_the_realm_that_calls_them() {
+    let context = &mut Context::default();
+    let other = context.create_realm().unwrap();
+    let own = context.realm().clone();
+    let is_called_from = |realm: Realm| {
+        // SAFETY: Realms are roots by themselves while nothing traces them.
+        unsafe {
+            NativeFunction::from_closure(move |_, _, context| {
+                Ok((context.calling_realm().as_ref() == Some(&realm)).into())
+            })
+        }
+    };
+    let function = is_called_from(own).to_js_function(&other);
+    context
+        .register_global_property(js_string!("isCalled"), function.clone(), Attribute::all())
+        .unwrap();
+    let source = "isCalled() && (() => isCalled())() && [0].map(isCalled)[0]";
+    let result = context.eval(Source::from_bytes(source)).unwrap();
+    assert_eq!(result, JsValue::from(true));
+    let result = function.call(&JsValue::undefined(), &[], context).unwrap();
+    assert_eq!(result, JsValue::from(false));
 }

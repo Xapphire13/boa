@@ -15,6 +15,7 @@ use temporal_rs::provider::TimeZoneProvider;
 #[cfg(any(feature = "temporal", feature = "intl"))]
 use timezone_provider::experimental_tzif::ZeroCompiledTzdbProvider;
 
+use crate::builtins::function::OrdinaryFunction;
 use crate::job::Job;
 use crate::js_error;
 use crate::module::DynModuleLoader;
@@ -521,6 +522,25 @@ impl Context {
         // The first frame is always a dummy frame (see `Vm` implementation for more details),
         // so skip the dummy frame and return the reversed list so that the most recent frames are first.
         self.vm.frames.iter().skip(1).rev()
+    }
+
+    /// Returns the realm of the script code that runs, or `None` if there's none.
+    ///
+    /// While a native function runs, the [active realm](Self::realm) is its own.
+    /// This one is that of the code that called it.
+    #[must_use]
+    pub fn calling_realm(&self) -> Option<Realm> {
+        let frame = self.stack_trace().next()?;
+        let function = self.vm.stack.get_function(frame);
+        if let Some(function) = &function
+            && let Some(function) = function.downcast_ref::<OrdinaryFunction>()
+        {
+            return Some(function.realm().clone());
+        }
+        match frame.active_runnable.as_ref()? {
+            ActiveRunnable::Script(script) => Some(script.realm().clone()),
+            ActiveRunnable::Module(module) => Some(module.realm().clone()),
+        }
     }
 
     /// Replaces the currently active realm with `realm`, and returns the old realm.

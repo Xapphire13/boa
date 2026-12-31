@@ -14,6 +14,7 @@ use super::{
 use crate::{
     Context, JsNativeError, JsResult,
     context::intrinsics::{StandardConstructor, StandardConstructors},
+    native_function::NativeFunctionObject,
     object::JsObject,
     property::{DescriptorKind, PropertyDescriptor, PropertyKey},
     value::JsValue,
@@ -709,6 +710,29 @@ pub(crate) fn ordinary_has_property(
     }
 }
 
+/// What `this` is in the getter or setter `function`, for a property that's
+/// looked up with `receiver`.
+///
+/// That's `receiver`, unless it's the global object as a name was looked up in
+/// it, and the host has another object as the global `this`. A script never gets
+/// to see that global object. The host's own functions do, and so know which one
+/// it was.
+pub(crate) fn this_of_accessor(
+    function: &JsValue,
+    receiver: JsValue,
+    context: &Context,
+) -> JsValue {
+    let realm = context.realm();
+    let is_global = (receiver.as_object())
+        .is_some_and(|receiver| JsObject::equals(&receiver, realm.global_object()));
+    let is_native =
+        (function.as_object()).is_some_and(|function| function.is::<NativeFunctionObject>());
+    if is_global && !is_native {
+        return realm.global_this().clone().into();
+    }
+    receiver
+}
+
 /// Abstract operation `OrdinaryGet`.
 ///
 /// More information:
@@ -749,7 +773,8 @@ pub(crate) fn ordinary_get(
                 // 6. Let getter be desc.[[Get]].
                 DescriptorKind::Accessor { get: Some(get), .. } if !get.is_undefined() => {
                     // 8. Return ? Call(getter, Receiver).
-                    get.call(&receiver, &[], context)
+                    let this = this_of_accessor(get, receiver, context);
+                    get.call(&this, &[], context)
                 }
                 // 7. If getter is undefined, return undefined.
                 _ => Ok(JsValue::undefined()),
@@ -802,7 +827,8 @@ pub(crate) fn ordinary_try_get(
                 // 6. Let getter be desc.[[Get]].
                 DescriptorKind::Accessor { get: Some(get), .. } if !get.is_undefined() => {
                     // 8. Return ? Call(getter, Receiver).
-                    get.call(&receiver, &[], context).map(Some)
+                    let this = this_of_accessor(get, receiver, context);
+                    get.call(&this, &[], context).map(Some)
                 }
                 // 7. If getter is undefined, return undefined.
                 _ => Ok(Some(JsValue::undefined())),
@@ -929,7 +955,8 @@ pub(crate) fn ordinary_set(
     match own_desc.set() {
         Some(set) if !set.is_undefined() => {
             // 7. Perform ? Call(setter, Receiver, « V »).
-            set.call(&receiver, &[value], context)?;
+            let this = this_of_accessor(set, receiver, context);
+            set.call(&this, &[value], context)?;
 
             // 8. Return true.
             Ok(true)
