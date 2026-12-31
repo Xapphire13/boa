@@ -1456,33 +1456,34 @@ impl String {
         let cmp = {
             #[cfg(feature = "intl")]
             {
-                use crate::builtins::intl::Collator;
+                use crate::builtins::intl::{Collator, collator::compare_strings};
 
-                // 4. Let collator be ? Construct(%Collator%, « locales, options »).
-                let collator = Collator::constructor(
-                    &context
-                        .intrinsics()
-                        .constructors()
-                        .collator()
-                        .constructor()
-                        .into(),
-                    args.get(1..).unwrap_or_default(),
-                    context,
-                )?;
+                // 4. Let collator be ? Construct(%Collator%, « locales, options »).
+                // Nothing can tell whether that's a new one each time, so without locales and
+                // options they're all the same one.
+                let arguments = args.get(1..).unwrap_or_default();
+                if arguments.iter().take(2).all(JsValue::is_undefined) {
+                    compare_strings(context.intl_provider().collator()?, &s, &that_value) as i8
+                } else {
+                    let collator = Collator::constructor(
+                        &context
+                            .intrinsics()
+                            .constructors()
+                            .collator()
+                            .constructor()
+                            .into(),
+                        arguments,
+                        context,
+                    )?;
 
-                let object = collator.as_object();
-                let collator = object
-                    .as_ref()
-                    .and_then(|o| o.downcast_ref::<Collator>())
-                    .js_expect("constructor must return a `Collator` object")?;
+                    let object = collator.as_object();
+                    let collator = object
+                        .as_ref()
+                        .and_then(|o| o.downcast_ref::<Collator>())
+                        .js_expect("constructor must return a `Collator` object")?;
 
-                let s = s.iter().collect::<Vec<_>>();
-                let that_value = that_value.iter().collect::<Vec<_>>();
-
-                collator
-                    .collator()
-                    .as_borrowed()
-                    .compare_utf16(&s, &that_value) as i8
+                    compare_strings(collator.collator(), &s, &that_value) as i8
+                }
             }
 
             // Default to common comparison if the user doesn't have `Intl` enabled.
@@ -1803,7 +1804,7 @@ impl String {
     ) -> JsResult<JsValue> {
         #[cfg(feature = "intl")]
         {
-            use super::intl::locale::{canonicalize_locale_list, default_locale};
+            use super::intl::locale::canonicalize_locale_list;
 
             // 1. Let O be ? RequireObjectCoercible(this value).
             let this = this.require_object_coercible()?;
@@ -1828,7 +1829,7 @@ impl String {
             } else {
                 // 3. Else,
                 //     a. Let requestedLocale be ! DefaultLocale().
-                default_locale(context.intl_provider().locale_canonicalizer()?)
+                context.intl_provider().default_locale()?.clone()
             };
 
             // 4. Let noExtensionsLocale be the String value that is requestedLocale with any Unicode locale extension sequences (6.2.1) removed.

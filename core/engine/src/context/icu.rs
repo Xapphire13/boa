@@ -1,7 +1,8 @@
 use std::{cell::OnceCell, fmt::Debug};
 
 use icu_casemap::CaseMapper;
-use icu_locale::{LocaleCanonicalizer, LocaleExpander};
+use icu_collator::Collator;
+use icu_locale::{Locale, LocaleCanonicalizer, LocaleExpander};
 use icu_normalizer::{ComposingNormalizer, DecomposingNormalizer};
 use icu_provider::prelude::*;
 use serde::Deserialize;
@@ -9,7 +10,13 @@ use thiserror::Error;
 use yoke::Yokeable;
 use zerofrom::ZeroFrom;
 
-use crate::{JsError, JsNativeError, builtins::string::StringNormalizers};
+use crate::{
+    JsError, JsNativeError, JsResult,
+    builtins::{
+        intl::{self, locale::default_locale},
+        string::StringNormalizers,
+    },
+};
 
 /// Error thrown when the engine cannot initialize the ICU4X utilities from a data provider.
 #[derive(Debug, Error, Copy, Clone)]
@@ -40,6 +47,8 @@ pub(crate) struct IntlProvider {
     locale_expander: OnceCell<LocaleExpander>,
     string_normalizers: OnceCell<StringNormalizers>,
     case_mapper: OnceCell<CaseMapper>,
+    default_locale: OnceCell<Locale>,
+    collator: OnceCell<Collator>,
 }
 
 impl<M> DataProvider<M> for IntlProvider
@@ -91,6 +100,8 @@ impl IntlProvider {
             locale_expander: OnceCell::new(),
             string_normalizers: OnceCell::new(),
             case_mapper: OnceCell::new(),
+            default_locale: OnceCell::new(),
+            collator: OnceCell::new(),
             inner_provider: Box::new(provider),
         }
     }
@@ -140,6 +151,26 @@ impl IntlProvider {
         let cm = CaseMapper::try_new_with_buffer_provider(&self.inner_provider)?;
 
         Ok(self.case_mapper.get_or_init(|| cm))
+    }
+
+    /// Gets the host environment's locale, as it was when first asked for.
+    ///
+    /// Asking the system for it can take longer than what it's needed for.
+    pub(crate) fn default_locale(&self) -> Result<&Locale, IcuError> {
+        if let Some(locale) = self.default_locale.get() {
+            return Ok(locale);
+        }
+        let locale = default_locale(self.locale_canonicalizer()?);
+        Ok(self.default_locale.get_or_init(|| locale))
+    }
+
+    /// Gets the [`Collator`] for the default locale and options.
+    pub(crate) fn collator(&self) -> JsResult<&Collator> {
+        if let Some(collator) = self.collator.get() {
+            return Ok(collator);
+        }
+        let collator = intl::Collator::default_comparator(self)?;
+        Ok(self.collator.get_or_init(|| collator))
     }
 
     /// Gets the inner provider.

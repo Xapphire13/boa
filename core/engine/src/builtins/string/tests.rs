@@ -975,3 +975,65 @@ fn match_with_overridden_exec() {
         js_str!("fake"),
     )]);
 }
+
+/// Without locales and options there's one collator for all calls, and strings are compared
+/// as they're stored.
+#[test]
+#[cfg(feature = "intl")]
+fn locale_compare_is_the_same_with_any_collator() {
+    run_test_actions([
+        TestAction::run(indoc! {r#"
+                const strings = [
+                    "", " ", "a", "A", "b", "B", "z", "ä", "Ä", "ae", "æ", "å", "é", "e\u0301", "e",
+                    "resume", "résumé", "Résumé", "co-op", "coop", "co op", "10", "9", "2026-12-30",
+                    "2026-1-30", "\u00ad", "a\u0000b", "ß", "ss", "ÿ", "中文", "ж", "a中", "\ud800",
+                    "\ud834\udf06", "\u0301", "\u0430\u0306", "\u04d1",
+                ];
+                // The same strings, stored in 16 bits a character.
+                const wide = strings.map(s => ("中" + s).slice(1));
+                const { compare } = new Intl.Collator();
+                const wrong = [];
+                strings.forEach((a, i) => strings.forEach((b, j) => {
+                    const all = [
+                        a.localeCompare(b),
+                        a.localeCompare(b, undefined, undefined),
+                        a.localeCompare(b, []),
+                        a.localeCompare(b, undefined, {}),
+                        wide[i].localeCompare(b),
+                        a.localeCompare(wide[j]),
+                        wide[i].localeCompare(wide[j]),
+                        compare(a, b),
+                        -b.localeCompare(a),
+                    ];
+                    if (all.some(x => x != all[0])) wrong.push([i, j, ...all].join(" "));
+                }));
+            "#}),
+        TestAction::assert_eq("wrong.join()", js_string!()),
+        TestAction::assert("'a'.localeCompare('B') < 0 && 'a'.localeCompare('A') < 0"),
+        TestAction::assert_eq("'é'.localeCompare('e\\u0301')", 0),
+    ]);
+}
+
+#[test]
+#[cfg(feature = "intl")]
+fn locale_compare_heeds_locales_and_options() {
+    run_test_actions([
+        TestAction::assert("'a10'.localeCompare('a9') < 0"),
+        TestAction::assert("'a10'.localeCompare('a9', undefined, { numeric: true }) > 0"),
+        TestAction::assert_eq(
+            "'a'.localeCompare('A', undefined, { sensitivity: 'base' })",
+            0,
+        ),
+        TestAction::assert("'ä'.localeCompare('z') < 0 && 'ä'.localeCompare('z', 'sv') > 0"),
+        TestAction::assert_native_error(
+            "'a'.localeCompare('b', 'no such locale')",
+            JsNativeErrorKind::Range,
+            "locale is not a structurally valid language tag",
+        ),
+        TestAction::assert_native_error(
+            "'a'.localeCompare('b', null)",
+            JsNativeErrorKind::Type,
+            "cannot convert 'null' or 'undefined' to object",
+        ),
+    ]);
+}

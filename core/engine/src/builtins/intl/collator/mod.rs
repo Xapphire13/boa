@@ -1,3 +1,5 @@
+use std::cmp::Ordering;
+
 use boa_gc::{Finalize, Trace, custom_trace};
 use icu_collator::{
     CollatorPreferences,
@@ -14,7 +16,10 @@ use crate::{
         BuiltInBuilder, BuiltInConstructor, BuiltInObject, IntrinsicObject, OrdinaryObject,
         options::get_option,
     },
-    context::intrinsics::{Intrinsics, StandardConstructor, StandardConstructors},
+    context::{
+        icu::IntlProvider,
+        intrinsics::{Intrinsics, StandardConstructor, StandardConstructors},
+    },
     js_string,
     native_function::NativeFunction,
     object::{
@@ -23,7 +28,7 @@ use crate::{
     },
     property::Attribute,
     realm::Realm,
-    string::StaticJsStrings,
+    string::{JsStrVariant, StaticJsStrings},
     symbol::JsSymbol,
 };
 
@@ -59,6 +64,43 @@ impl Collator {
     /// Gets the inner [`icu_collator::Collator`] comparator.
     pub(crate) const fn collator(&self) -> &icu_collator::Collator {
         &self.collator
+    }
+
+    /// Creates the comparator that `new Intl.Collator()` has, without locales and options.
+    pub(crate) fn default_comparator(provider: &IntlProvider) -> JsResult<icu_collator::Collator> {
+        let mut intl_options = IntlOptions::default();
+        resolve_locale::<Self>([], &mut intl_options, provider)?;
+
+        let (strength, case_level) = Sensitivity::Variant.to_collator_options();
+        let mut options = icu_collator::options::CollatorOptions::default();
+        options.strength = Some(strength);
+        options.case_level = Some(case_level);
+
+        icu_collator::Collator::try_new_with_buffer_provider(
+            provider.erased_provider(),
+            intl_options.preferences,
+            options,
+        )
+        .map_err(|e| JsNativeError::typ().with_message(e.to_string()).into())
+    }
+}
+
+/// Abstract operation [`CompareStrings ( collator, x, y )`][spec].
+///
+/// [spec]: https://tc39.es/ecma402/#sec-collator-comparestrings
+pub(crate) fn compare_strings(
+    collator: &icu_collator::Collator,
+    x: &JsString,
+    y: &JsString,
+) -> Ordering {
+    let collator = collator.as_borrowed();
+    match (x.variant(), y.variant()) {
+        (JsStrVariant::Latin1(x), JsStrVariant::Latin1(y)) => collator.compare_latin1(x, y),
+        (JsStrVariant::Latin1(x), JsStrVariant::Utf16(y)) => collator.compare_latin1_utf16(x, y),
+        (JsStrVariant::Utf16(x), JsStrVariant::Latin1(y)) => {
+            collator.compare_latin1_utf16(y, x).reverse()
+        }
+        (JsStrVariant::Utf16(x), JsStrVariant::Utf16(y)) => collator.compare_utf16(x, y),
     }
 }
 
@@ -366,23 +408,14 @@ impl Collator {
 
                         // 3. If x is not provided, let x be undefined.
                         // 5. Let X be ? ToString(x).
-                        let x = args
-                            .get_or_undefined(0)
-                            .to_string(context)?
-                            .iter()
-                            .collect::<Vec<_>>();
+                        let x = args.get_or_undefined(0).to_string(context)?;
 
                         // 4. If y is not provided, let y be undefined.
                         // 6. Let Y be ? ToString(y).
-                        let y = args
-                            .get_or_undefined(1)
-                            .to_string(context)?
-                            .iter()
-                            .collect::<Vec<_>>();
+                        let y = args.get_or_undefined(1).to_string(context)?;
 
                         // 7. Return CompareStrings(collator, X, Y).
-
-                        let result = collator.collator.as_borrowed().compare_utf16(&x, &y) as i32;
+                        let result = compare_strings(&collator.collator, &x, &y) as i32;
 
                         Ok(result.into())
                     },
