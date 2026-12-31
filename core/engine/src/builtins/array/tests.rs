@@ -967,6 +967,62 @@ fn array_sort_is_stable() {
     ]);
 }
 
+/// Sorts arrays of all lengths up to a few runs, with keys in several patterns.
+#[test]
+fn array_sort_of_partly_sorted_arrays() {
+    run_test_actions([
+        TestAction::run(indoc! {r#"
+                const patterns = {
+                    sorted: (i, n) => i,
+                    reversed: (i, n) => n - i,
+                    equal: () => 1,
+                    reversedWithEqual: (i, n) => (n - i) >> 1,
+                    mostlySorted: (i, n) => i % 10 === 9 ? 0 : i,
+                    sawtooth: i => i % 20,
+                    reversedSawtooth: i => -i % 20,
+                    upAndDown: (i, n) => Math.min(i, n - i),
+                    mixed: i => (i * 7919) % 101,
+                };
+                let wrong = [];
+                for (const [name, key] of Object.entries(patterns)) {
+                    for (let n = 0; n < 150; n++) {
+                        const arr = Array.from({ length: n }, (_, i) => ({ key: key(i, n), i }));
+                        arr.sort((a, b) => a.key - b.key);
+                        const inOrder = arr.every((x, i) => i === 0
+                            || arr[i - 1].key < x.key
+                            || (arr[i - 1].key === x.key && arr[i - 1].i < x.i));
+                        if (!inOrder || new Set(arr).size !== n) wrong.push(`${name} ${n}`);
+                    }
+                }
+            "#}),
+        TestAction::assert_eq("wrong.join()", js_string!()),
+    ]);
+}
+
+#[test]
+fn array_sort_uses_the_order_that_is_there() {
+    run_test_actions([
+        TestAction::run(indoc! {r#"
+                function comparisons(arr) {
+                    let calls = 0;
+                    arr.sort((a, b) => { calls++; return a - b; });
+                    return calls;
+                }
+                const sorted = Array.from({ length: 1000 }, (_, i) => i);
+                const mixed = sorted.map(i => (i * 7919) % 1000);
+            "#}),
+        TestAction::assert_eq("comparisons([...sorted])", 999),
+        TestAction::assert_eq("comparisons([...sorted].reverse())", 999),
+        TestAction::assert_eq(
+            "comparisons([...sorted, ...sorted.map(i => i + 1000)])",
+            1999,
+        ),
+        // A thousand items can't be told apart by fewer than 8,530 in general.
+        TestAction::assert("comparisons([...mixed]) < 9500"),
+        TestAction::assert("comparisons([...sorted, 500]) < 2100"),
+    ]);
+}
+
 #[test]
 fn array_sort_with_an_inconsistent_order() {
     run_test_actions([

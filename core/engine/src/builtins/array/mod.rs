@@ -292,44 +292,85 @@ impl BuiltInConstructor for Array {
 
 /// Sorts `items`, keeping the order of equal ones.
 ///
+/// What's in order already, or in reverse, takes few comparisons.
+///
 /// `compare` may say anything: the order is only as good as that, but this always ends.
 /// It isn't called again once it has failed.
 fn merge_sort<F>(mut items: Vec<JsValue>, mut compare: F) -> JsResult<Vec<JsValue>>
 where
     F: FnMut(&JsValue, &JsValue) -> JsResult<Ordering>,
 {
-    /// How long the runs are that are sorted by insertion first.
-    const RUN: usize = 8;
+    /// How long the runs that are merged are at least.
+    const MIN_RUN: usize = 16;
 
-    for run in items.chunks_mut(RUN) {
-        for end in 1..run.len() {
-            let mut at = end;
-            while at > 0 && compare(&run[at - 1], &run[at])? == Ordering::Greater {
-                run.swap(at - 1, at);
-                at -= 1;
+    // The lengths of the runs, each of which is in order.
+    let mut runs = Vec::new();
+    let mut rest = items.as_mut_slice();
+    while !rest.is_empty() {
+        let mut len = 1;
+        if rest.len() > 1 {
+            // Equal ones have to stay as they are, so they aren't part of a run in reverse.
+            let is_reversed = compare(&rest[0], &rest[1])? == Ordering::Greater;
+            len = 2;
+            while len < rest.len()
+                && (compare(&rest[len - 1], &rest[len])? == Ordering::Greater) == is_reversed
+            {
+                len += 1;
+            }
+            if is_reversed {
+                rest[..len].reverse();
             }
         }
-    }
-
-    let mut width = RUN;
-    while width < items.len() {
-        let mut merged = Vec::with_capacity(items.len());
-        for pair in items.chunks(width.saturating_mul(2)) {
-            let (mut left, mut right) = pair.split_at(width.min(pair.len()));
-            while let ([x, left_rest @ ..], [y, right_rest @ ..]) = (left, right) {
-                if compare(x, y)? == Ordering::Greater {
-                    merged.push(y.clone());
-                    right = right_rest;
+        // Short ones get what follows them inserted.
+        while len < MIN_RUN.min(rest.len()) {
+            let (mut start, mut end) = (0, len);
+            while start < end {
+                let middle = usize::midpoint(start, end);
+                if compare(&rest[middle], &rest[len])? == Ordering::Greater {
+                    end = middle;
                 } else {
-                    merged.push(x.clone());
-                    left = left_rest;
+                    start = middle + 1;
                 }
             }
-            merged.extend_from_slice(left);
-            merged.extend_from_slice(right);
+            rest[start..=len].rotate_right(1);
+            len += 1;
         }
+        runs.push(len);
+        rest = &mut rest[len..];
+    }
+
+    // Each round merges neighbors, which halves how many there are.
+    while runs.len() > 1 {
+        let mut merged = Vec::with_capacity(items.len());
+        let mut rest = items.into_iter();
+        for pair in runs.chunks(2) {
+            let &[left, mut right] = pair else {
+                break;
+            };
+            let mut left = rest.by_ref().take(left).collect::<Vec<_>>().into_iter();
+            // Often all of one comes before all of the other.
+            let is_ordered = match (left.as_slice().last(), rest.as_slice().first()) {
+                (Some(x), Some(y)) => compare(x, y)? != Ordering::Greater,
+                _ => true,
+            };
+            while !is_ordered && right > 0 {
+                let (Some(x), Some(y)) = (left.as_slice().first(), rest.as_slice().first()) else {
+                    break;
+                };
+                if compare(x, y)? == Ordering::Greater {
+                    merged.extend(rest.next());
+                    right -= 1;
+                } else {
+                    merged.extend(left.next());
+                }
+            }
+            merged.extend(left);
+            merged.extend(rest.by_ref().take(right));
+        }
+        // One without a neighbor.
+        merged.extend(rest);
         items = merged;
-        width = width.saturating_mul(2);
+        runs = runs.chunks(2).map(|pair| pair.iter().sum()).collect();
     }
     Ok(items)
 }
