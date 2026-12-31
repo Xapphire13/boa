@@ -342,3 +342,70 @@ fn json_stringify_cyclic_nested_object_throws_type_error() {
         "cyclic object value",
     )]);
 }
+
+/// `eval` reads JSON as well, but for `__proto__`.
+#[test]
+fn json_parse_makes_what_is_written() {
+    run_test_actions([
+        TestAction::run(indoc! {r#"
+                const texts = [
+                    "0", "-0", "7", "-7", "123456789", "-123456789", "2147483647", "2147483648",
+                    "-2147483648", "12345678901234567890", "0.1", "-1.5e3", "1E400", "-1e-400",
+                    "2e+2", "5e-324", "123456789012345678901234567890.5", "1.0",
+                    "true", "false", "null", '""', '"a"', '"é"', '"中文"', '"\\ud834\\udf06𝌆"',
+                    '"\\"\\\\\\/\\b\\f\\n\\r\\t\\u00e9\\u4E2D"', '"\\ud800"', '"\u2028\u007f"',
+                    "[]", " [ ] ", "[1,2,3]", "[1.5,2]", '[1,"a",null,[[],{}]]', "{}", " { } ",
+                    '{"a":1}', '{ "a" : 1 ,\n\t"b" : [ 2 ] }\r', '{"b":1,"a":2,"10":3,"2":4}',
+                    '{"a":1,"b":2,"a":3}', '{"":0,"a b":1,"length":2}', '{"é":1,"中":{"é":2}}',
+                    '{"a\\"b":1,"a\\\\":2,"a\\u0062":3,"ab":4}', '[{"a\\\\":1},{"a\\\\":2}]',
+                    '[{"a":1,"b":2},{"a":3,"b":4},{"b":5,"a":6}]', '{"constructor":1,"toString":2}',
+                ];
+                const same = (a, b) => Object.is(a, b) || (
+                    typeof a === "object" && typeof b === "object" && a !== null && b !== null
+                    && Array.isArray(a) === Array.isArray(b)
+                    && Object.getPrototypeOf(a) === Object.getPrototypeOf(b)
+                    && a.length === b.length
+                    && Object.keys(a).join("|") === Object.keys(b).join("|")
+                    && Object.keys(a).every(key => same(a[key], b[key]))
+                );
+                const wrong = texts.filter(text => !same(JSON.parse(text), eval(`(${text})`)));
+            "#}),
+        TestAction::assert_eq("wrong.join('\\n')", js_string!()),
+        TestAction::assert(indoc! {r#"
+                const own = JSON.parse('{"__proto__":[1]}');
+                Object.getPrototypeOf(own) === Object.prototype
+                    && Object.hasOwn(own, "__proto__") && own.__proto__[0] === 1
+            "#}),
+        // It's told as it's stored, even if it can't be put in a file.
+        TestAction::assert_eq("JSON.parse('\"\\ud800\"').charCodeAt(0)", 0xd800),
+        TestAction::assert_eq(
+            "let deep = JSON.parse('['.repeat(500) + ']'.repeat(500)), n = 0; \
+             while (deep) { deep = deep[0]; n++; } n",
+            500,
+        ),
+    ]);
+}
+
+#[test]
+fn json_parse_refuses_what_is_not_json() {
+    run_test_actions([
+        TestAction::run(indoc! {r#"
+                const texts = [
+                    "", " ", "a", "'a'", '"', '"a', '"\\', '"\\x41"', '"\\u12"', '"\\u12g4"',
+                    '"\n"', '"\t"', '"\u0000"', "01", "-", "-01", "+1", ".5", "1.", "1.e1", "1e", "1e+",
+                    "0x1", "1_0", "1n", "NaN", "Infinity", "undefined", "tru", "nul", "truex", "True",
+                    "[", "]", "[1", "[1,", "[1,]", "[,1]", "[1 2]", "{", "}", "{a:1}", "{'a':1}",
+                    '{"a"}', '{"a":}', '{"a":1,}', '{"a":1', '{"a" 1}', '{1:1}', '{,}', "1 2", "[] []",
+                    "\u00a01", "\ufeff1", "\u000b1", "1//", "/**/1", "\u0000", "1\u0000",
+                    "\u017b\u0161", "[".repeat(100000), '{"a":'.repeat(100000),
+                ];
+                const taken = texts.filter(text => {
+                    try { JSON.parse(text); return true } catch (e) { return !(e instanceof SyntaxError) }
+                });
+            "#}),
+        TestAction::assert_eq(
+            "taken.map(text => text.slice(0, 20)).join('\\n')",
+            js_string!(),
+        ),
+    ]);
+}

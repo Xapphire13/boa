@@ -50,6 +50,7 @@ const fn to_hex_digit(val: u16) -> u16 {
     }
 }
 
+mod parse;
 #[cfg(test)]
 mod tests;
 
@@ -241,18 +242,22 @@ impl Json {
             .first()
             .cloned()
             .unwrap_or_default()
-            .to_string(context)?
-            .to_std_string()
-            .map_err(|e| JsNativeError::syntax().with_message(e.to_string()))?;
+            .to_string(context)?;
+
+        // Only a reviver needs to know the source text of each value, which takes a script.
+        let has_reviver = args.get_or_undefined(1).is_callable();
+        if !has_reviver && let Ok(value) = parse::parse(&json_string, context) {
+            return Ok(value);
+        }
 
         // 2. Parse ! StringToCodePoints(jsonString) as a JSON text as specified in ECMA-404.
         //    Throw a SyntaxError exception if it is not a valid JSON text as defined in that specification.
+        let json_string = json_string
+            .to_std_string()
+            .map_err(|e| JsNativeError::syntax().with_message(e.to_string()))?;
         if let Err(e) = serde_json::from_str::<serde_json::Value>(&json_string) {
             return Err(JsNativeError::syntax().with_message(e.to_string()).into());
         }
-
-        // Check if a reviver is provided, to determine if we need source text tracking
-        let has_reviver = args.get_or_undefined(1).is_callable();
 
         // 3. Let scriptString be the string-concatenation of "(", jsonString, and ");".
         let script_string = format!("({json_string});");
