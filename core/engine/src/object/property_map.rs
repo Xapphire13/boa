@@ -11,7 +11,7 @@ use crate::value::JsVariant;
 use crate::{JsValue, property::PropertyDescriptorBuilder};
 use boa_gc::{Finalize, Trace};
 use rustc_hash::FxHashMap;
-use std::{collections::hash_map, iter::FusedIterator};
+use std::{collections::hash_map, iter::FusedIterator, ops::Range};
 use thin_vec::ThinVec;
 
 /// This represents all the indexed properties.
@@ -405,6 +405,43 @@ impl IndexedProperties {
             }
             Self::SparseElement(_) | Self::SparseProperty(_) => false,
         }
+    }
+
+    /// Removes the elements in `range`, and moves those after it there.
+    ///
+    /// Returns `false` and does nothing if this isn't dense, or doesn't have `len` elements.
+    pub(crate) fn remove_dense(&mut self, range: Range<usize>, len: usize) -> bool {
+        match self {
+            Self::DenseI32(vec) if vec.len() == len => drop(vec.drain(range)),
+            Self::DenseF64(vec) if vec.len() == len => drop(vec.drain(range)),
+            Self::DenseElement(vec) if vec.len() == len => drop(vec.drain(range)),
+            _ => return false,
+        }
+        true
+    }
+
+    /// Like [`remove_dense`](Self::remove_dense), but puts `values` there.
+    pub(crate) fn replace_dense(
+        &mut self,
+        range: Range<usize>,
+        values: &[JsValue],
+        len: usize,
+    ) -> bool {
+        let mut elements: ThinVec<JsValue> = match self {
+            Self::DenseI32(vec) if vec.len() == len => {
+                vec.iter().copied().map(JsValue::from).collect()
+            }
+            Self::DenseF64(vec) if vec.len() == len => {
+                vec.iter().copied().map(JsValue::from).collect()
+            }
+            Self::DenseElement(vec) if vec.len() == len => std::mem::take(vec),
+            _ => return false,
+        };
+        let after = elements.split_off(range.end);
+        elements.truncate(range.start);
+        elements.extend(values.iter().cloned().chain(after));
+        *self = Self::from_dense_js_value(elements);
+        true
     }
 
     /// Transform this array into a sparse array if it isn't so already.
@@ -950,7 +987,7 @@ impl FusedIterator for IndexProperties<'_> {}
 #[derive(Debug, Clone)]
 pub enum IndexPropertyKeys<'a> {
     /// An iterator over dense, Vec backed indexed property entries of an `Object`.
-    Dense(std::ops::Range<u32>),
+    Dense(Range<u32>),
 
     /// An iterator over sparse, `HashMap` backed indexed property entries of an `Object`.
     SparseProperty(hash_map::Keys<'a, u32, PropertyDescriptor>),

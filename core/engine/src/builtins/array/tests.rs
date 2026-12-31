@@ -1129,3 +1129,83 @@ fn spreading_arrays_looks_like_iterating_them() {
             "#}),
     ]);
 }
+
+/// Compares `splice` with what the specification has it do, one element at a time.
+#[test]
+fn splicing_moves_what_comes_after() {
+    run_test_actions([
+        TestAction::run(indoc! {r#"
+                function slowSplice(o, start, count, ...items) {
+                    const len = o.length, removed = o.slice(start, start + count);
+                    const rest = [];
+                    for (let i = start + count; i < len; i++) if (i in o) rest[i] = o[i];
+                    for (let i = start; i < len; i++) delete o[i];
+                    items.forEach((item, i) => { o[start + i] = item; });
+                    for (const i in rest) o[+i - count + items.length] = rest[i];
+                    o.length = len - count + items.length;
+                    return removed;
+                }
+                const show = a => a.length + ":" + Object.entries(a).join("|");
+                const arrays = [
+                    [], [1, 2, 3, 4, 5], [1.5, 2.5, 3, 4, 5], ["a", {}, null, 4, 5.5],
+                    [1, , 3, , 5], Object.assign([1, 2, 3], { extra: 1 }),
+                    Object.assign([1, 2], { length: 4 }),
+                ];
+                const wrong = [];
+                for (const array of arrays)
+                    for (let start = 0; start <= array.length; start++)
+                        for (let count = 0; start + count <= array.length; count++)
+                            for (const items of [[], [9], ["x", 0.5], [7, 8, 9, 10, 11, 12]]) {
+                                const copy = () => Object.assign([], array, { length: array.length });
+                                const a = copy(), b = copy();
+                                const x = a.splice(start, count, ...items);
+                                const y = slowSplice(b, start, count, ...items);
+                                if (show(a) !== show(b) || show(x) !== show(y))
+                                    wrong.push(`${show(array)} ${start} ${count} ${items}`);
+                            }
+            "#}),
+        TestAction::assert_eq("wrong.join()", js_string!()),
+        TestAction::run(indoc! {r#"
+                function refused(prepare, ...args) {
+                    const a = [1, 2, 3];
+                    prepare(a);
+                    try { a.splice(...args); return false; } catch (e) { return e instanceof TypeError; }
+                }
+            "#}),
+        TestAction::assert("refused(Object.freeze, 0, 1) && refused(Object.seal, 0, 1)"),
+        TestAction::assert("refused(Object.preventExtensions, 0, 0, 1)"),
+        TestAction::assert(
+            "refused(a => Object.defineProperty(a, 'length', { writable: false }), 0, 1)",
+        ),
+        // Making the array of the removed ones can change the one they're from.
+        TestAction::assert(indoc! {r#"
+                const changed = [1, 2, 3, 4];
+                changed.constructor = { [Symbol.species]: function () { changed.length = 1; return []; } };
+                changed.splice(0, 1);
+                changed.length === 3 && Object.keys(changed).join() === "constructor"
+            "#}),
+    ]);
+}
+
+#[test]
+fn splicing_calls_setters_of_prototypes() {
+    run_test_actions([TestAction::assert_eq(
+        indoc! {r#"
+            let seen = "";
+            for (const prototype of [Array.prototype, Object.prototype]) {
+                Object.defineProperty(prototype, 1, {
+                    configurable: true,
+                    set(value) { seen += value; },
+                });
+                ["a"].splice(0, 0, "b");
+                delete prototype[1];
+            }
+            const parent = Object.getPrototypeOf(Array.prototype);
+            Object.setPrototypeOf(Array.prototype, { set 1(value) { seen += value; } });
+            ["c"].splice(0, 0, "d");
+            Object.setPrototypeOf(Array.prototype, parent);
+            seen
+        "#},
+        js_str!("aac"),
+    )]);
+}

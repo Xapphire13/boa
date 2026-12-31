@@ -2425,6 +2425,10 @@ impl Array {
         // 15. Perform ? Set(A, "length", 𝔽(actualDeleteCount), true).
         Self::set_length(&arr, actual_delete_count, context)?;
 
+        if Self::splice_dense(&o, len, actual_start, actual_delete_count, items, context) {
+            return Ok(JsValue::from(arr));
+        }
+
         let item_count = items.len() as u64;
 
         match item_count.cmp(&actual_delete_count) {
@@ -2502,6 +2506,76 @@ impl Array {
 
         // 21. Return A.
         Ok(JsValue::from(arr))
+    }
+
+    /// Whether what plain arrays inherit from may have indexed properties.
+    fn has_indexed_prototype(context: &Context) -> bool {
+        let constructors = context.intrinsics().constructors();
+        let object = constructors.object().prototype();
+        let array = constructors.array().prototype();
+        let is_empty = |o: &JsObject| {
+            o.borrow()
+                .properties()
+                .index_property_keys()
+                .next()
+                .is_none()
+        };
+        array.prototype().as_ref() != Some(&object) || !is_empty(&array) || !is_empty(&object)
+    }
+
+    /// Puts `items` in the place of `delete_count` elements from `start` on, all at once, if
+    /// nobody could tell the difference from moving each element after them. Returns `false`
+    /// and does nothing if not.
+    fn splice_dense(
+        array: &JsObject,
+        len: u64,
+        start: u64,
+        delete_count: u64,
+        items: &[JsValue],
+        context: &Context,
+    ) -> bool {
+        if !array.is_array() {
+            return false;
+        }
+        let mut array = array.borrow_mut();
+        // Otherwise its length may be read-only.
+        let is_plain = array.properties().shape.to_addr_usize()
+            == context
+                .intrinsics()
+                .templates()
+                .array()
+                .shape()
+                .to_addr_usize();
+        let (Ok(len), Ok(start), Ok(delete_count)) = (
+            i32::try_from(len),
+            usize::try_from(start),
+            usize::try_from(delete_count),
+        ) else {
+            return false;
+        };
+        let new_len = len as usize - delete_count + items.len();
+        let Ok(new_len) = i32::try_from(new_len) else {
+            return false;
+        };
+        // What was called to make the array of the deleted ones may have changed this one.
+        if !is_plain || !array.extensible || array.properties().storage[0].as_i32() != Some(len) {
+            return false;
+        }
+        // An element that wasn't there before may have a setter in a prototype.
+        if items.len() > delete_count && Self::has_indexed_prototype(context) {
+            return false;
+        }
+        let end = start + delete_count;
+        let indexed = &mut array.properties_mut().indexed_properties;
+        let is_done = if items.is_empty() {
+            indexed.remove_dense(start..end, len as usize)
+        } else {
+            indexed.replace_dense(start..end, items, len as usize)
+        };
+        if is_done {
+            array.properties_mut().storage[0] = JsValue::new(new_len);
+        }
+        is_done
     }
 
     /// [`Array.prototype.toSpliced ( start, skipCount, ...items )`][spec]
